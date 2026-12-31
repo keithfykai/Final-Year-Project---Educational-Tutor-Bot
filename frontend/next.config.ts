@@ -29,11 +29,11 @@ const nextConfig: Partial<NextConfig> = {
     return [
       {
         source: "/api/:path*",
-        destination: "http://backend:8000/api/:path*", // Docker Compose backend service
+        destination: "http://backend:8080/api/:path*", // Docker Compose backend service
       },
       {
         source: "/llm/:path*",
-        destination: "http://backend:8000/llm/:path*", // Docker Compose backend service
+        destination: "http://backend:8080/llm/:path*", // Docker Compose backend service
       },
     ];
   },
