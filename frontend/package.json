@@ -10,8 +10,6 @@
   },
   "dependencies": {
     "@heroicons/react": "^2.2.0",
-    "@heroui/react": "^2.8.8",
-    "@heroui/theme": "^2.4.26",
     "@mui/x-charts": "^8.9.0",
     "@mui/x-data-grid-pro": "^8.9.0",
     "@react-spring/web": "^10.0.1",
@@ -20,7 +18,6 @@
     "firebase": "^12.8.0",
     "firebase-admin": "^12.5.0",
     "flowbite-react": "^0.12.4",
-    "framer-motion": "^12.31.0",
     "katex": "^0.16.22",
     "lucide-react": "^1.7.0",
     "motion": "^12.38.0",
@@ -30,6 +27,11 @@
     "react-dom": "19.1.0",
     "react-icons": "^5.5.0",
     "react-katex": "^3.1.0",
+    "react-markdown": "^10.1.0",
+    "rehype-katex": "^7.0.1",
+    "remark-breaks": "^4.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
     "tailwind-merge": "^3.5.0"
   },
   "devDependencies": {

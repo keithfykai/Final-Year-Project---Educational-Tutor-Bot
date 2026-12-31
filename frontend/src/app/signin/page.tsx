@@ -1,7 +1,11 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
+import { Eye, EyeOff } from "lucide-react";
+import { FcGoogle } from "react-icons/fc";
+import { Segmented, Spinner } from "@/components/ui/controls";
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -232,199 +236,174 @@ export default function SignInPage() {
     }
   };
 
-  return (
-    <main className="flex flex-col items-center pt-20 bg-black min-h-screen w-full px-6">
-      <section className="bg-gradient-to-br from-gray-800 to-black/30 shadow-lg rounded-xl p-8 w-full max-w-md border border-gray-700">
-        <h1 className="text-2xl font-bold mb-4 text-center text-white">
-          {isSignIn ? "Sign In" : "Create Account"}
-        </h1>
+  const busy = loading || resetLoading || googleLoading;
 
-        <p className="mb-6 text-sm text-white text-center">
-          Sign in to use Chat and Quiz Mode.
+  const switchMode = (mode: "signin" | "signup") => {
+    setIsSignIn(mode === "signin");
+    clearAlerts();
+    setPassword("");
+    setConfirmPassword("");
+  };
+
+  return (
+    <div className="flex flex-1 items-center justify-center px-5 py-8">
+      <section className="glass w-full max-w-[26rem] p-6 sm:p-8" style={{ "--r": "36px" } as React.CSSProperties}>
+        <Image src="/Eddy.png" alt="" width={66} height={72} className="mx-auto" priority />
+        <h1 className="mt-3 text-center text-2xl font-bold">
+          {isSignIn ? "Welcome back" : "Create your account"}
+        </h1>
+        <p className="mt-1.5 text-center text-sm text-label-2">
+          {isSignIn ? "Sign in to use Chat and Quiz." : "Save your chats and get help matched to your level."}
         </p>
 
-        {error && <p className="mb-4 text-sm text-red-500 text-center">{error}</p>}
+        <Segmented
+          className="mt-6"
+          label="Sign in or create an account"
+          options={[
+            { value: "signin", label: "Sign in" },
+            { value: "signup", label: "Create account" },
+          ]}
+          value={isSignIn ? "signin" : "signup"}
+          onChange={switchMode}
+        />
 
-        {resetMessage && (
-          <p className="mb-4 text-sm text-green-600 text-center">{resetMessage}</p>
-        )}
-
-        {/* Continue with Google */}
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          disabled={googleLoading || loading || resetLoading}
-          className="w-full py-2 px-4 mb-4 bg-gray-700 text-white font-semibold rounded-lg shadow-md border border-gray-700 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-600 disabled:opacity-50 flex items-center justify-center gap-2"
-        >
-          {googleLoading ? (
-            "Signing in..."
-          ) : (
-            <>
-              <span className="text-lg">G</span>
-              Continue with Google
-            </>
-          )}
-        </button>
-
-        {/* Divider */}
-        <div className="flex items-center gap-3 mb-4">
-          <div className="h-px flex-1 bg-gray-700" />
-          <span className="text-xs text-gray-400">OR</span>
-          <div className="h-px flex-1 bg-gray-700" />
+        <div aria-live="polite">
+          {error && <p className="notice notice-bad mt-4">{error}</p>}
+          {resetMessage && <p className="notice notice-good mt-4">{resetMessage}</p>}
         </div>
 
-        <form className="space-y-4" onSubmit={handleSubmit}>
+        <form className="mt-5 space-y-4" onSubmit={handleSubmit}>
           {!isSignIn && (
-            <div>
-              <label
-                htmlFor="name"
-                className="block text-sm font-medium text-gray-300"
-              >
-                Username
-              </label>
+            <Field label="Username" htmlFor="name">
               <input
                 id="name"
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="mt-1 p-2 block w-full rounded-md border border-gray-700 shadow-sm focus:border-gray-100 focus:ring-gray-100 sm:text-sm bg-gray-800 text-white"
-                placeholder="e.g., John Smith"
+                className="field"
+                placeholder="What should Eddy call you?"
                 autoComplete="name"
               />
-            </div>
+            </Field>
           )}
 
-          <div>
-            <label
-              htmlFor="email"
-              className="block text-sm font-medium text-gray-300"
-            >
-              Email
-            </label>
+          <Field label="Email" htmlFor="email">
             <input
               id="email"
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="mt-1 p-2 block w-full rounded-md border-gray-700 shadow-sm focus:border-sky-500 focus:ring-sky-500 sm:text-sm bg-gray-800 text-white"
-              placeholder="JohnSmith@example.com"
+              className="field"
+              placeholder="you@example.com"
               autoComplete="email"
               inputMode="email"
             />
-          </div>
+          </Field>
 
-          {/* Password */}
-          <div>
-            <label
-              htmlFor="password"
-              className="block text-sm font-medium text-gray-300"
-            >
-              Password
-            </label>
+          <Field label="Password" htmlFor="password">
+            <PasswordInput
+              id="password"
+              value={password}
+              onChange={setPassword}
+              visible={showPassword}
+              onToggle={() => setShowPassword((v) => !v)}
+              placeholder={isSignIn ? "Enter your password" : "At least 6 characters"}
+              autoComplete={isSignIn ? "current-password" : "new-password"}
+            />
+          </Field>
 
-            <div className="mt-1 flex items-stretch gap-2">
-              <input
-                id="password"
-                type={showPassword ? "text" : "password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="p-2 block w-full rounded-md border border-gray-700 shadow-sm focus:border-gray-100 focus:ring-gray-100 sm:text-sm bg-gray-800 text-white"
-                placeholder={isSignIn ? "Enter your password" : "At least 6 characters"}
-                autoComplete={isSignIn ? "current-password" : "new-password"}
-              />
-
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                className="px-3 rounded-md border border-gray-700 text-sm text-gray-200 hover:bg-gray-800"
-                aria-label={showPassword ? "Hide password" : "Show password"}
-              >
-                {showPassword ? "🙈" : "👁️"}
-              </button>
-            </div>
-          </div>
-
-          {/* Confirm Password (Sign up only) */}
           {!isSignIn && (
-            <div>
-              <label
-                htmlFor="confirmPassword"
-                className="block text-sm font-medium text-gray-300"
-              >
-                Confirm Password
-              </label>
-
-              <div className="mt-1 flex items-stretch gap-2">
-                <input
-                  id="confirmPassword"
-                  type={showConfirmPassword ? "text" : "password"}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="p-2 block w-full rounded-md border border-gray-700 shadow-sm focus:border-gray-100 focus:ring-gray-100 sm:text-sm bg-gray-800 text-white"
-                  placeholder="Re-enter your password"
-                  autoComplete="new-password"
-                />
-
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPassword((v) => !v)}
-                  className="px-3 rounded-md border border-gray-700 text-sm text-gray-200 hover:bg-gray-800"
-                  aria-label={showConfirmPassword ? "Hide password" : "Show password"}
-                >
-                  {showConfirmPassword ? "🙈" : "👁️"}
-                </button>
-              </div>
-            </div>
+            <Field label="Confirm password" htmlFor="confirmPassword">
+              <PasswordInput
+                id="confirmPassword"
+                value={confirmPassword}
+                onChange={setConfirmPassword}
+                visible={showConfirmPassword}
+                onToggle={() => setShowConfirmPassword((v) => !v)}
+                placeholder="Re-enter your password"
+                autoComplete="new-password"
+              />
+            </Field>
           )}
 
-          {/* Remember Me + Forgot password */}
-          <div className="flex items-center justify-between">
-            <label className="flex items-center gap-2 text-sm text-gray-300">
+          <div className="flex min-h-9 items-center justify-between text-sm">
+            <label className="flex cursor-pointer items-center gap-2.5 py-1.5 text-label-2">
               <input
                 type="checkbox"
                 checked={rememberMe}
                 onChange={(e) => setRememberMe(e.target.checked)}
-                className="rounded border-gray-700 text-white focus:ring-gray-100"
+                className="size-[18px] accent-accent"
               />
               Remember me
             </label>
-
             {isSignIn && (
               <button
                 type="button"
                 onClick={handleForgotPassword}
-                disabled={resetLoading || loading || googleLoading}
-                className="text-sm text-gray-300 hover:text-white hover:underline disabled:opacity-50"
+                disabled={busy}
+                className="py-1.5 font-medium text-accent-text hover:underline disabled:opacity-50"
               >
-                {resetLoading ? "Sending..." : "Forgot password?"}
+                {resetLoading ? "Sending…" : "Forgot password?"}
               </button>
             )}
           </div>
 
-          <button
-            type="submit"
-            disabled={loading || resetLoading || googleLoading}
-            className="w-full py-2 px-4 bg-white text-black hover:bg-gray-200 font-semibold rounded-lg shadow-md focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-100 disabled:opacity-50"
-          >
-            {loading ? "Loading..." : isSignIn ? "Sign In" : "Create Account"}
+          <button type="submit" disabled={busy} className="btn btn-primary w-full">
+            {loading ? <><Spinner size={16} /> Just a moment…</> : isSignIn ? "Sign in" : "Create account"}
           </button>
         </form>
 
-        <div className="mt-6 text-center">
-          <button
-            onClick={() => {
-              setIsSignIn(!isSignIn);
-              clearAlerts();
-              setPassword("");
-              setConfirmPassword("");
-            }}
-            className="text-gray-300 hover:text-white hover:underline text-sm"
-            type="button"
-          >
-            {isSignIn ? "Don't have an account? Create one" : "Already have an account? Sign in"}
-          </button>
+        <div className="my-5 flex items-center gap-3 text-xs text-label-3">
+          <span className="h-px flex-1 bg-line" /> or <span className="h-px flex-1 bg-line" />
         </div>
+
+        <button type="button" onClick={handleGoogleSignIn} disabled={busy} className="btn btn-quiet w-full">
+          {googleLoading ? <><Spinner size={16} /> Signing in…</> : <><FcGoogle size={19} /> Continue with Google</>}
+        </button>
       </section>
-    </main>
+    </div>
+  );
+}
+
+function Field({ label, htmlFor, children }: { label: string; htmlFor: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label htmlFor={htmlFor} className="mb-1.5 block text-sm font-medium">{label}</label>
+      {children}
+    </div>
+  );
+}
+
+function PasswordInput({
+  id, value, onChange, visible, onToggle, placeholder, autoComplete,
+}: {
+  id: string;
+  value: string;
+  onChange: (v: string) => void;
+  visible: boolean;
+  onToggle: () => void;
+  placeholder: string;
+  autoComplete: string;
+}) {
+  return (
+    <div className="relative">
+      <input
+        id={id}
+        type={visible ? "text" : "password"}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="field !pr-12"
+        placeholder={placeholder}
+        autoComplete={autoComplete}
+      />
+      <button
+        type="button"
+        onClick={onToggle}
+        className="icon-btn !absolute right-1 top-[3px]"
+        aria-label={visible ? "Hide password" : "Show password"}
+      >
+        {visible ? <EyeOff size={18} /> : <Eye size={18} />}
+      </button>
+    </div>
   );
 }

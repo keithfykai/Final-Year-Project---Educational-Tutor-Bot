@@ -1,55 +1,24 @@
-'use client';
-import Image from 'next/image';
-import { CameraIcon, BriefcaseIcon, GitBranchIcon } from 'lucide-react';
-import { FooterSection } from '@/components/ui/footer-section';
+import Link from "next/link";
 
-const footerSections = [
-  {
-    label: 'Product',
-    links: [
-      { title: 'Chat', href: '/chat' },
-      { title: 'Quiz Mode', href: '/quizmode' },
-    ],
-  },
-  {
-    label: 'Company',
-    links: [
-      { title: 'About Us', href: '/about' },
-    ],
-  },
-  {
-    label: 'Social Links',
-    links: [
-      { title: 'LinkedIn', href: 'https://www.linkedin.com/in/keith-lim-en-kai/', icon: BriefcaseIcon },
-      { title: 'GitHub', href: 'https://github.com/keithfykai/Final-Year-Project---Educational-Tutor-Bot', icon: GitBranchIcon },
-    ],
-  },
+const LINKS = [
+  { title: "Chat", href: "/chat" },
+  { title: "Quiz", href: "/quizmode" },
+  { title: "About", href: "/about" },
+  { title: "LinkedIn", href: "https://www.linkedin.com/in/keith-lim-en-kai/" },
+  { title: "GitHub", href: "https://github.com/keithfykai/Final-Year-Project---Educational-Tutor-Bot" },
 ];
 
-export default function Footer({
-  className = '',
-  showLogo = true,
-}: {
-  className?: string;
-  showLogo?: boolean;
-}) {
+export default function Footer() {
   return (
-    <FooterSection
-      className={className}
-      logo={
-        showLogo ? (
-          <Image
-            src="/Eduble Logo Light.svg"
-            alt="Eduble Logo"
-            width={60}
-            height={10}
-          />
-        ) : null
-      }
-      tagline={
-        <>© {new Date().getFullYear()} Eduble · Home Grown in Singapore 🇸🇬</>
-      }
-      sections={footerSections}
-    />
+    <footer className="mx-auto mt-20 flex w-full max-w-5xl flex-col items-center justify-between gap-3 border-t border-line px-6 py-7 text-sm text-label-2 sm:flex-row">
+      <p>© {new Date().getFullYear()} Eduble · Home Grown in Singapore 🇸🇬</p>
+      <ul className="flex flex-wrap justify-center gap-x-5">
+        {LINKS.map((l) => (
+          <li key={l.title}>
+            <Link href={l.href} className="inline-block py-1.5 transition-colors hover:text-label">{l.title}</Link>
+          </li>
+        ))}
+      </ul>
+    </footer>
   );
 }

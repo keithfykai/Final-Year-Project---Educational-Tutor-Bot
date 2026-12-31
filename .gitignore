@@ -55,5 +55,6 @@ notes and syllabus/
 .flowbite-react
 
 .env.*
+!.env.example
 
 .claude/

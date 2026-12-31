@@ -18,13 +18,13 @@ This is a **syllabus-aligned AI educational tutor** with a Next.js frontend and 
 - **Chat endpoint**: `POST /llm/chat` with `{level, subject, prompt, image?}` → streaming response
 - **Quiz endpoint**: `POST /llm/quiz/start` with `{level, subject, num_questions}` → structured questions
 - **Fallback**: If `NEXT_PUBLIC_BACKEND_URL` is empty, same-origin requests (useful for dev proxies)
-- See: `frontend/src/app/chat/page.tsx:backendBaseUrl()` pattern
+- See: `backendBaseUrl()` in `frontend/src/lib/backend.ts`
 
 ### Subject/Level Taxonomy
-All level/subject references use consistent keys (defined in `frontend/src/app/chat/consts.tsx`):
+All level/subject references use consistent keys (defined in `frontend/src/lib/education.ts`):
 - **Levels**: `psle`, `o_level`, `a_level`, `ib`
 - **Subjects**: `science`, `mathematics`, `combined_physics`, `pure_physics`, `add_math`, `h2_mathematics`, `hl_mathematics`, etc.
-- Use `CATEGORY_SUBJECT_LIST` type `LevelKey` for type-safe level selection
+- Use the `Level` type and `isLevel()` guard for type-safe level selection
 - Backend scripts mirror this taxonomy in `scripts/rag_pipeline.py` for data consistency
 
 ### Mobile & iOS Quirks
@@ -36,13 +36,16 @@ Chat page (`frontend/src/app/chat/page.tsx`) has **extensive iOS/mobile handling
 - **When editing chat**: preserve `isIOSDevice()`, `isMobileDevice()`, and keyboard height refs
 
 ### Layout & Navigation
-- Root layout (`frontend/src/app/layout.tsx`) conditionally hides Navbar/Footer on `/chat` route only
-- Chat page uses full-height layout with `flex flex-col h-screen`
-- Floating chat widget (`ChatWidget.tsx`) has info banner suggesting opening chat in new tab for better UX
+- `frontend/src/components/AppShell.tsx` renders the glass navbar, phone tab bar and footer on every route except `/chat`
+- Chat is a fixed, full-height workspace with its own sidebar and toolbar
+
+### Design System (Liquid Glass)
+- Tokens and component classes live in `frontend/src/app/globals.css`; use tokens (`text-label-2`, `bg-fill`, `text-accent-text`), not raw greys, so light and dark both work
+- Glass is for floating controls only: `<LiquidGlass>` for bars (refracts in Chromium), `.glass .glass-thick` for menus and dialogs. Content uses `.card`. Do not stack glass on glass
+- Shared controls are in `frontend/src/components/ui/controls.tsx`
 
 ### Math Rendering
-- Uses `react-katex` for inline (`<InlineMath>`) and block (`<BlockMath>`) LaTeX
-- CSS: `import 'katex/dist/katex.min.css'`
+- `frontend/src/components/RichText.tsx` renders markdown and LaTeX (remark-math + rehype-katex)
 - Backend responses with `$...$` or `$$...$$` are parsed client-side; ensure no escaping issues
 
 ### Environment Variables
@@ -96,10 +99,9 @@ Scripts in `/scripts` prepare syllabus data for the RAG system:
 ## Common Tasks
 
 ### Adding a New Subject/Level
-1. Add key to `CATEGORY_SUBJECT_LIST` in `frontend/src/app/chat/consts.tsx`
-2. Update quiz subjects in `frontend/src/app/quizmode/page.tsx`
-3. Add corresponding mapping in backend/scripts (not in this repo)
-4. Test with `backendBaseUrl()` communication pattern
+1. Add the key to `SUBJECTS` in `frontend/src/lib/education.ts` (chat, quiz and profile all read it)
+2. Add corresponding mapping in backend/scripts (not in this repo)
+3. Test with `backendBaseUrl()` communication pattern
 
 ### Modifying Chat UI
 - Chat page: `frontend/src/app/chat/page.tsx` (~675 lines, handles streaming, images, mobile UX)

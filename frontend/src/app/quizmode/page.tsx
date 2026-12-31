@@ -1,47 +1,26 @@
 "use client";
 
-import { useMemo, useState, useEffect, useRef } from "react";
-import { Spinner } from "@heroui/react";
-import { useRouter } from "next/navigation";
-import { onAuthStateChanged, type User } from "firebase/auth";
-import { getAuthClient } from "firebase/firebaseClient";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowRight, Check, ChevronDown, Download, Minus, Plus, X } from "lucide-react";
+import RichText from "@/components/RichText";
+import { ConfirmDialog, PageLoader, Segmented, Spinner } from "@/components/ui/controls";
+import { useAuthUser } from "@/hooks/useAuthUser";
 import { useProfile } from "@/hooks/useProfile";
+import { BackendError, backendBaseUrl, backendError, friendlyBackendError } from "@/lib/backend";
+import { LEVEL_OPTIONS, SUBJECTS, isLevel, levelLabel, type Level } from "@/lib/education";
 
-type Level = "psle" | "o_level" | "a_level";
+const CHOICES = ["A", "B", "C", "D"] as const;
+type Choice = (typeof CHOICES)[number];
 
-const SUBJECTS: Record<Level, Record<string, string>> = {
-  psle: {
-    science: "Science",
-    mathematics: "Mathematics",
-  },
-  o_level: {
-    combined_physics: "Combined Physics",
-    combined_chemistry: "Combined Chemistry",
-    combined_biology: "Combined Biology",
-    pure_physics: "Pure Physics",
-    pure_chemistry: "Pure Chemistry",
-    pure_biology: "Pure Biology",
-    add_math: "Additional Mathematics",
-    elem_math: "Elementary Mathematics",
-  },
-  a_level: {
-    h2_mathematics: "H2 Mathematics",
-    h1_mathematics: "H1 Mathematics",
-    h2_biology: "H2 Biology",
-    h1_biology: "H1 Biology",
-    h2_physics: "H2 Physics",
-    h1_physics: "H1 Physics",
-    h2_chemistry: "H2 Chemistry",
-    h1_chemistry: "H1 Chemistry",
-  },
-};
+const MIN_QUESTIONS = 5;
+const MAX_QUESTIONS = 50;
 
 type QuizQuestion = {
   id: number;
   topic: string;
   question: string;
-  options: Record<"A" | "B" | "C" | "D", string>;
-  answer: "A" | "B" | "C" | "D";
+  options: Record<Choice, string>;
+  answer: Choice;
   explanation: string;
 };
 
@@ -52,30 +31,16 @@ type QuizStartResponse = {
   questions: QuizQuestion[];
 };
 
-function backendBaseUrl() {
-  // Option A: set NEXT_PUBLIC_BACKEND_URL="http://localhost:8000" (or your server)
-  // Option B: leave empty to use same-origin (e.g. if you proxy /llm)
-  const url = process.env.NEXT_PUBLIC_BACKEND_URL?.trim();
-
-  if (!url) return ""; // same-origin: fetch("/llm/...")
-  return url.replace(/\/+$/, ""); // remove trailing slash
-}
-
 export default function QuizPage() {
-  const router = useRouter();
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const { user, checked } = useAuthUser({ required: true });
   const [level, setLevel] = useState<Level>("psle");
   const { profile: userProfile } = useProfile();
   const profileLevelApplied = useRef(false);
   useEffect(() => {
-    if (profileLevelApplied.current) return;
-    if (!userProfile?.educationalLevel) return;
-    const lvl = userProfile.educationalLevel as Level;
-    if (lvl in SUBJECTS) {
-      setLevel(lvl);
-      const firstSubjectKey = Object.keys(SUBJECTS[lvl])[0];
-      setSubject(firstSubjectKey);
+    if (profileLevelApplied.current || !userProfile?.educationalLevel) return;
+    if (isLevel(userProfile.educationalLevel)) {
+      setLevel(userProfile.educationalLevel);
+      setSubject(Object.keys(SUBJECTS[userProfile.educationalLevel])[0]);
     }
     profileLevelApplied.current = true;
   }, [userProfile]);
@@ -90,43 +55,27 @@ export default function QuizPage() {
   const [quiz, setQuiz] = useState<QuizStartResponse | null>(null);
   const [index, setIndex] = useState(0);
 
-  const [selected, setSelected] = useState<"A" | "B" | "C" | "D" | null>(null);
+  const [selected, setSelected] = useState<Choice | null>(null);
   const [submitted, setSubmitted] = useState(false);
-  const [isCorrect, setIsCorrect] = useState<boolean | null>(null);
+  const [answers, setAnswers] = useState<Choice[]>([]);
+  const [finished, setFinished] = useState(false);
+  const [confirmExit, setConfirmExit] = useState(false);
 
   const [correctCount, setCorrectCount] = useState(0);
   const [wrongTopics, setWrongTopics] = useState<string[]>([]);
   const [finalSummary, setFinalSummary] = useState<string>("");
 
-  useEffect(() => {
-    const auth = getAuthClient();
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setAuthUser(user);
-      setAuthChecked(true);
-      if (!user) router.replace("/signin");
-    });
-    return () => unsub();
-  }, [router]);
-
-  const subjectOptions = useMemo(() => SUBJECTS[level], [level]);
-
-  useEffect(() => {
-    if (subject in subjectOptions) return;
-    const firstSubjectKey = Object.keys(subjectOptions)[0];
-    if (firstSubjectKey) {
-      setSubject(firstSubjectKey);
-    }
-  }, [level, subject, subjectOptions]);
-
   const current = quiz?.questions?.[index] ?? null;
-  const progressText = quiz ? `${index + 1} / ${quiz.num_questions}` : "";
+  const total = quiz?.questions.length ?? 0;
+  const isLast = index >= total - 1;
 
   function resetRun() {
     setQuiz(null);
     setIndex(0);
     setSelected(null);
     setSubmitted(false);
-    setIsCorrect(null);
+    setAnswers([]);
+    setFinished(false);
     setCorrectCount(0);
     setWrongTopics([]);
     setFinalSummary("");
@@ -136,12 +85,12 @@ export default function QuizPage() {
   function commitNumQuestions(value: string) {
     const parsed = Number(value);
 
-    if (!Number.isFinite(parsed)) {
+    if (!value.trim() || !Number.isFinite(parsed)) {
       setNumQuestionsInput(String(numQuestions));
       return;
     }
 
-    const clamped = Math.max(5, Math.min(50, Math.round(parsed)));
+    const clamped = Math.max(MIN_QUESTIONS, Math.min(MAX_QUESTIONS, Math.round(parsed)));
     setNumQuestions(clamped);
     setNumQuestionsInput(String(clamped));
   }
@@ -164,20 +113,22 @@ export default function QuizPage() {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || "Failed to start quiz.");
+      if (!res.ok) throw await backendError(res);
+      const data = (await res.json()) as QuizStartResponse;
+      if (!data.questions?.length) {
+        throw new BackendError("No questions came back for that subject. Please try again.");
       }
 
-      setQuiz(data as QuizStartResponse);
+      setQuiz(data);
       setIndex(0);
       setSelected(null);
       setSubmitted(false);
-      setIsCorrect(null);
+      setAnswers([]);
+      setFinished(false);
       setCorrectCount(0);
       setWrongTopics([]);
-    } catch (e: any) {
-      setError(e?.message || "Something went wrong.");
+    } catch (e) {
+      setError(friendlyBackendError(e));
     } finally {
       setLoading(false);
     }
@@ -200,7 +151,7 @@ export default function QuizPage() {
         body: JSON.stringify({
           level: quiz.level,
           subject: quiz.subject,
-          total: quiz.num_questions,
+          total,
           correct: correctCount,
           wrong_topics: wrongTopics,
           summary: finalSummary,
@@ -208,20 +159,7 @@ export default function QuizPage() {
         }),
       });
 
-      if (!res.ok) {
-        const contentType = res.headers.get("content-type") ?? "";
-        let message = "Failed to download quiz PDF.";
-
-        if (contentType.includes("application/json")) {
-          const data = await res.json();
-          message = data?.error || message;
-        } else {
-          const text = await res.text();
-          if (text) message = text;
-        }
-
-        throw new Error(message);
-      }
+      if (!res.ok) throw await backendError(res);
 
       const blob = await res.blob();
       const contentDisposition = res.headers.get("content-disposition") ?? "";
@@ -238,8 +176,8 @@ export default function QuizPage() {
       link.click();
       link.remove();
       window.URL.revokeObjectURL(downloadUrl);
-    } catch (e: any) {
-      setError(e?.message || "Something went wrong.");
+    } catch (e) {
+      setError(friendlyBackendError(e));
     } finally {
       setDownloadingPdf(false);
     }
@@ -250,7 +188,7 @@ export default function QuizPage() {
 
     const ok = selected === current.answer;
     setSubmitted(true);
-    setIsCorrect(ok);
+    setAnswers((prev) => [...prev, selected]);
 
     if (ok) {
       setCorrectCount((c) => c + 1);
@@ -266,6 +204,7 @@ export default function QuizPage() {
   async function finishQuiz() {
     if (!quiz) return;
 
+    setFinished(true);
     setLoading(true);
     setError("");
 
@@ -277,20 +216,18 @@ export default function QuizPage() {
         body: JSON.stringify({
           level: quiz.level,
           subject: quiz.subject,
-          total: quiz.num_questions,
+          total,
           correct: correctCount,
           wrong_topics: wrongTopics,
         }),
       });
 
+      if (!res.ok) throw await backendError(res);
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || "Failed to generate summary.");
-      }
 
       setFinalSummary(data.summary ?? "");
-    } catch (e: any) {
-      setError(e?.message || "Something went wrong.");
+    } catch (e) {
+      setError(friendlyBackendError(e));
     } finally {
       setLoading(false);
     }
@@ -299,372 +236,350 @@ export default function QuizPage() {
   function nextQuestion() {
     if (!quiz) return;
 
-    const isLast = index >= quiz.num_questions - 1;
     if (isLast) return;
 
     setIndex((i) => i + 1);
     setSelected(null);
     setSubmitted(false);
-    setIsCorrect(null);
   }
 
-  const showResults = quiz && index === quiz.num_questions - 1 && submitted;
+  // Keyboard: A–D or 1–4 picks an answer, Enter submits and moves on.
+  const onKey = useCallback((e: KeyboardEvent) => {
+    if (!current || finished || confirmExit || e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("input, textarea, select, a, dialog")) return;
 
-  if (!authChecked) {
+    const pick = CHOICES.find((c, i) => e.key.toUpperCase() === c || e.key === String(i + 1));
+    if (pick && !submitted) {
+      setSelected(pick);
+      return;
+    }
+    // A focused button handles Enter itself, except an answer option.
+    if (e.key !== "Enter" || (target.closest("button") && !target.closest("[role=radio]"))) return;
+    e.preventDefault();
+    if (!submitted) submitAnswer();
+    else if (isLast) void finishQuiz();
+    else nextQuestion();
+  // The handlers close over the state listed here.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, finished, confirmExit, submitted, selected, isLast, quiz, correctCount, wrongTopics]);
+
+  useEffect(() => {
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onKey]);
+
+  if (!checked || !user) return <PageLoader />;
+
+  if (quiz && finished) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-white text-black dark:bg-black dark:text-white">
-        Loading...
-      </div>
+      <Results
+        quiz={quiz}
+        answers={answers}
+        correct={correctCount}
+        wrongTopics={wrongTopics}
+        summary={finalSummary}
+        loading={loading}
+        error={error}
+        downloadingPdf={downloadingPdf}
+        onRetrySummary={finishQuiz}
+        onDownload={downloadQuizPdf}
+        onRestart={resetRun}
+      />
     );
   }
 
-  if (!authUser) {
+  if (quiz && current) {
+    const correct = submitted && selected === current.answer;
     return (
-      <div className="flex min-h-screen items-center justify-center bg-white text-black dark:bg-black dark:text-white">
-        Redirecting to sign in...
+      <div className="mx-auto w-full max-w-3xl px-5 py-4">
+        <div className="flex items-center gap-4">
+          <button type="button" onClick={() => setConfirmExit(true)} className="icon-btn bg-fill" aria-label="Exit quiz">
+            <X size={19} />
+          </button>
+          <div
+            role="progressbar"
+            aria-label="Quiz progress"
+            aria-valuemin={0}
+            aria-valuemax={total}
+            aria-valuenow={answers.length}
+            className="h-2.5 flex-1 overflow-hidden rounded-full bg-fill-2"
+          >
+            <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${(answers.length / total) * 100}%` }} />
+          </div>
+          <span className="text-sm font-medium tabular-nums text-label-2">{index + 1} of {total}</span>
+        </div>
+
+        <div className="mt-8 flex items-center justify-between gap-3 text-sm text-label-2">
+          <span className="chip">{current.topic}</span>
+          <span className="tabular-nums">Score {correctCount}</span>
+        </div>
+
+        <h1 className="sr-only">Question {index + 1}</h1>
+        <RichText text={current.question} className="mt-4 text-xl font-semibold !leading-relaxed" />
+
+        <div role="radiogroup" aria-label="Answers" className="mt-7 grid gap-3">
+          {CHOICES.map((k) => {
+            const picked = selected === k;
+            const isAnswer = submitted && k === current.answer;
+            const isWrongPick = submitted && picked && !isAnswer;
+            return (
+              <button
+                key={k}
+                type="button"
+                role="radio"
+                aria-checked={picked}
+                aria-disabled={submitted}
+                onClick={() => !submitted && setSelected(k)}
+                className={[
+                  "flex min-h-16 items-center gap-4 rounded-[22px] border-2 px-4 py-3 text-left transition-colors",
+                  isAnswer
+                    ? "border-good bg-good/10"
+                    : isWrongPick
+                    ? "border-bad bg-bad/10"
+                    : picked
+                    ? "border-accent-text bg-accent/10"
+                    : `border-transparent bg-surface shadow-[inset_0_0_0_1px_var(--line)] ${submitted ? "opacity-60" : "hover:bg-fill"}`,
+                ].join(" ")}
+              >
+                <span
+                  className={`flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${
+                    isAnswer ? "bg-good text-bg" : isWrongPick ? "bg-bad text-bg" : picked ? "bg-accent text-white" : "bg-fill"
+                  }`}
+                >
+                  {isAnswer ? <Check size={18} /> : isWrongPick ? <X size={18} /> : k}
+                </span>
+                <RichText inline text={current.options[k]} className="min-w-0 flex-1 break-words" />
+                {isAnswer && <span className="sr-only">Correct answer</span>}
+                {isWrongPick && <span className="sr-only">Your answer, incorrect</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        <div aria-live="polite">
+          {submitted && (
+            <div className="card mt-5 p-5">
+              <p className={`font-semibold ${correct ? "text-good" : "text-bad"}`}>
+                {correct ? "Correct!" : `Not quite. The answer is ${current.answer}.`}
+              </p>
+              {current.explanation && <RichText text={current.explanation} className="mt-2 text-[0.9375rem] text-label-2" />}
+            </div>
+          )}
+        </div>
+
+        <div className="mt-6 flex items-center justify-between gap-4">
+          <p className="hidden text-sm text-label-3 md:block">Tip: press A to D to choose, Enter to continue</p>
+          {!submitted ? (
+            <button type="button" onClick={submitAnswer} disabled={!selected} className="btn btn-primary w-full md:ml-auto md:w-auto md:!px-8">
+              Check answer
+            </button>
+          ) : (
+            <button type="button" onClick={isLast ? finishQuiz : nextQuestion} className="btn btn-primary w-full md:ml-auto md:w-auto md:!px-8">
+              {isLast ? "See results" : "Next question"} <ArrowRight size={17} />
+            </button>
+          )}
+        </div>
+
+        <ConfirmDialog
+          open={confirmExit}
+          title="Leave this quiz?"
+          message="Your answers so far won’t be saved."
+          confirmLabel="Leave"
+          onConfirm={resetRun}
+          onClose={() => setConfirmExit(false)}
+        />
       </div>
     );
   }
 
   return (
-    <main className="min-h-screen bg-black text-white">
-      <div className="max-w-5xl mx-auto px-6 py-16 space-y-10">
-        {/* Header */}
-        <section className="text-center space-y-3">
-          <h1 className="text-4xl md:text-5xl pb-8 font-bold tracking-tight">Quiz Mode</h1>
-
-          {!quiz && (
-            <p className="mx-auto max-w-xl text-center text-gray-300">
-              Quiz Mode helps you practise smarter with AI-generated MCQs tailored 
-              to your level, subject, and chosen number of questions. After each quiz, 
-              you'll receive a clear summary of your strengths, mistakes, and topics 
-              to improve, and you can download the completed quiz as a PDF for later review.
-
-              Give it a try now!
-            </p>
-          )}
-
-          <div className="text-sm"></div>
-        </section>
-
-
-        {/* Setup Card */}
-        {!quiz && (
-          <section
-            className="
-              rounded-2xl bg-gradient-to-br from-green-900/40 to-black
-              border border-emerald-500/40
-              p-6 md:p-8 shadow-sm
-            "
-          >
-            <div className="grid md:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-sm font-medium mb-2">Level</label>
-                <select
-                  className="w-full rounded-xl border border-emerald-500/40 bg-black px-3 py-2 text-white"
-                  value={level}
-                  onChange={(e) => {
-                    const nextLevel = e.target.value as Level;
-                    setLevel(nextLevel);
-                    const firstSubjectKey = Object.keys(SUBJECTS[nextLevel])[0];
-                    setSubject(firstSubjectKey);
-                  }}
-                >
-                  <option value="psle">PSLE</option>
-                  <option value="o_level">O Level</option>
-                  <option value="a_level">A Level</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium mb-2">Subject</label>
-                <select
-                  className="w-full rounded-xl border border-emerald-500/40 bg-black px-3 py-2 text-white"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                >
-                  {Object.entries(subjectOptions).map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium mb-2">Questions (5–50)</label>
-                <input
-                  type="number"
-                  min={5}
-                  max={50}
-                  value={numQuestionsInput}
-                  onChange={(e) => setNumQuestionsInput(e.target.value)}
-                  onBlur={(e) => commitNumQuestions(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      commitNumQuestions((e.target as HTMLInputElement).value);
-                    }
-                  }}
-                  className="w-full rounded-xl border border-emerald-500/40 bg-black px-3 py-2 text-white"
-                />
-              </div>
-            </div>
-
-            {error && (
-              <div className="mt-4 rounded-xl border border-red-800 bg-red-950/30 px-4 py-3 text-sm text-red-300">
-                {error}
-              </div>
-            )}
-
-            <div className="mt-6 flex flex-wrap items-center gap-3">
-              <button
-                onClick={startQuiz}
-                disabled={loading || downloadingPdf}
-                className="
-                  inline-flex items-center justify-center gap-2
-                  rounded-full px-6 py-2
-                  bg-white
-                  text-black font-medium
-                  shadow-sm hover:shadow-md
-                  hover:opacity-80 transition disabled:opacity-60
-                "
-              >
-                {loading ? (
-                  <>
-                    <span className="inline-block w-4 h-4 border-2 border-black/30 border-t-black rounded-full animate-spin" />
-                    <span>Generating Questions...</span>
-                  </>
-                ) : (
-                  "Start Quiz"
-                )}
-              </button>
-
-              <span className="text-sm text-gray-400">
-                Covers the syllabus broadly for the selected subject.
-              </span>
-            </div>
-          </section>
-        )}
-
-        {/* Quiz Card */}
-        {quiz && current && (
-          <section
-            className="
-              rounded-2xl bg-gradient-to-br from-green-900/40 to-black
-              border border-emerald-500/40
-              p-6 md:p-8 shadow-sm space-y-6
-            "
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <div className="text-sm text-gray-400">💬 {progressText}</div>
-                <div className="mt-1 text-xs inline-flex rounded-full px-3 py-1 bg-black border border-emerald-800">
-                  Topic: {current.topic}
-                </div>
-              </div>
-              <div className="text-sm text-gray-400">
-                🎯 Score: <span className="font-semibold text-white">{correctCount}</span>
-              </div>
-            </div>
-
-            <div className="text-lg font-semibold leading-relaxed">{current.question}</div>
-
-            <div className="grid gap-3">
-              {(["A", "B", "C", "D"] as const).map((k) => {
-                const isPicked = selected === k;
-                const showState = submitted;
-
-                const correct = showState && k === current.answer;
-                const wrongPick = showState && isPicked && k !== current.answer;
-
-                return (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => !submitted && setSelected(k)}
-                    className={[
-                      "text-left rounded-2xl border px-4 py-3 transition",
-                      "bg-black",
-                      "border-gray-800",
-                      !submitted && "hover:border-gray-600",
-                      isPicked && !submitted && "ring-2 ring-emerald-400/30 border-emerald-600",
-                      correct && "border-emerald-700 ring-2 ring-emerald-500/20",
-                      wrongPick && "border-red-700 ring-2 ring-red-500/20",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    aria-pressed={isPicked}
-                  >
-                    <div className="flex gap-3">
-                      <div className="font-semibold">{k}.</div>
-                      <div className="text-gray-300">{current.options[k]}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Feedback */}
-            {submitted && isCorrect !== null && (
-              <div
-                className={[
-                  "rounded-2xl border px-4 py-3 text-sm",
-                  isCorrect
-                    ? "border-emerald-800 bg-emerald-950/30 text-emerald-200"
-                    : "border-red-800 bg-red-950/30 text-red-200",
-                ].join(" ")}
-              >
-                {isCorrect ? (
-                  <span>✅ Correct!</span>
-                ) : (
-                  <div className="space-y-1">
-                    <div>
-                      ❌ Not quite. Correct answer: <span className="font-semibold">{current.answer}</span>
-                    </div>
-                    <div className="text-gray-200">
-                      {current.explanation}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Actions */}
-            <div className="flex items-center gap-3">
-              {!submitted ? (
-                <button
-                  onClick={submitAnswer}
-                  disabled={!selected}
-                  className="
-                    inline-flex items-center justify-center
-                    rounded-full px-6 py-3
-                    bg-white
-                    text-black font-medium
-                    shadow-sm hover:shadow-md
-                    hover:opacity-80 transition disabled:opacity-60
-                  "
-                >
-                  Submit
-                </button>
-              ) : (
-                <>
-                  {index < quiz.num_questions - 1 ? (
-                    <button
-                      onClick={nextQuestion}
-                      className="
-                        inline-flex items-center justify-center
-                        rounded-full px-6 py-3
-                        bg-white
-                        text-black
-                        font-medium shadow-sm hover:shadow-md
-                        transition
-                      "
-                    >
-                      Next →
-                    </button>
-                  ) : !finalSummary ? (
-                    <button
-                      onClick={finishQuiz}
-                      disabled={loading}
-                      className="
-                        inline-flex items-center justify-center gap-2
-                        rounded-full px-6 py-3
-                        bg-white
-                        text-black
-                        font-medium shadow-sm hover:shadow-md
-                        transition disabled:opacity-60
-                      "
-                    >
-                      {loading ? (
-                        <>
-                          <span className="inline-block w-4 h-4 border-2 border-black/30 border-t-black rounded-full animate-spin" />
-                          <span>Generating Summary...</span>
-                        </>
-                      ) : (
-                        "Finish Quiz"
-                      )}
-                    </button>
-                  ) : null}
-
-                  {finalSummary && (
-                    <button
-                      onClick={downloadQuizPdf}
-                      disabled={loading || downloadingPdf}
-                      className="
-                        inline-flex items-center justify-center gap-3
-                        rounded-full px-6 py-3
-                        border border-emerald-500/40
-                        bg-black
-                        text-white
-                        font-medium
-                        hover:bg-emerald-900/20
-                        transition disabled:opacity-60
-                      "
-                    >
-                      {downloadingPdf ? (
-                        <>
-                          <Spinner size="sm" color="current" />
-                          <span>Preparing PDF...</span>
-                        </>
-                      ) : (
-                        "Download PDF"
-                      )}
-                    </button>
-                  )}
-
-                  <div className="ml-auto">
-                    <button
-                      onClick={resetRun}
-                      className="
-                        inline-flex items-center justify-center
-                        rounded-full px-6 py-3
-                        bg-white
-                        text-black
-                        font-medium
-                        shadow-sm hover:shadow-md
-                        hover:opacity-80
-                        transition
-                      "
-                    >
-                      Restart
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-
-            {/* End Summary */}
-            {error && (
-              <div className="rounded-xl border border-red-800 bg-red-950/30 px-4 py-3 text-sm text-red-300">
-                {error}
-              </div>
-            )}
-
-            {finalSummary && (
-              <div className="rounded-2xl border border-emerald-500/30 bg-black px-5 py-4 space-y-2">
-                <div className="text-lg font-semibold">Your Results 📝</div>
-                <div className="text-sm text-gray-300">
-                  You scored{" "}
-                  <span className="font-semibold text-white">
-                    {correctCount}/{quiz.num_questions}
-                  </span>
-                  .
-                </div>
-                {wrongTopics.length > 0 && (
-                  <div className="text-sm text-gray-300">
-                    Topics to brush up on:{" "}
-                    <span className="font-medium">{wrongTopics.slice(0, 8).join(", ")}</span>
-                    {wrongTopics.length > 8 ? "…" : ""}
-                  </div>
-                )}
-                <div className="text-sm text-gray-300 leading-relaxed">
-                  {finalSummary}
-                </div>
-              </div>
-            )}
-          </section>
-        )}
+    <div className="mx-auto w-full max-w-3xl px-5 py-4 md:py-8">
+      <div className="px-1">
+        <h1 className="text-4xl font-bold sm:text-5xl">Quiz</h1>
+        <p className="mt-3 max-w-xl text-lg text-label-2">
+          Practise with multiple-choice questions made for your level, then see exactly what to revise.
+        </p>
       </div>
-    </main>
+
+      <section className="card mt-8 space-y-7 p-6 md:p-8">
+        <div>
+          <h2 className="mb-2.5 font-semibold">Level</h2>
+          <Segmented
+            label="Level"
+            options={LEVEL_OPTIONS}
+            value={level}
+            onChange={(next) => {
+              setLevel(next);
+              setSubject(Object.keys(SUBJECTS[next])[0]);
+            }}
+          />
+        </div>
+
+        <div>
+          <h2 className="mb-2.5 font-semibold">Subject</h2>
+          <div role="group" aria-label="Subject" className="flex flex-wrap gap-2">
+            {Object.entries(SUBJECTS[level]).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={subject === key}
+                onClick={() => setSubject(key)}
+                className={`min-h-11 rounded-full px-4 text-[0.9375rem] font-medium transition-colors ${
+                  subject === key ? "bg-accent text-white" : "bg-fill text-label hover:bg-fill-2"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 id="count-label" className="font-semibold">Questions</h2>
+            <p className="text-sm text-label-2">Between {MIN_QUESTIONS} and {MAX_QUESTIONS}</p>
+          </div>
+          <div className="flex items-center rounded-full bg-fill p-1">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="5 fewer questions"
+              disabled={numQuestions <= MIN_QUESTIONS}
+              onClick={() => commitNumQuestions(String(numQuestions - 5))}
+            >
+              <Minus size={18} />
+            </button>
+            <input
+              inputMode="numeric"
+              aria-labelledby="count-label"
+              value={numQuestionsInput}
+              onChange={(e) => setNumQuestionsInput(e.target.value.replace(/\D/g, ""))}
+              onBlur={(e) => commitNumQuestions(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") commitNumQuestions(e.currentTarget.value); }}
+              className="w-14 rounded-lg bg-transparent text-center text-lg font-semibold tabular-nums"
+            />
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="5 more questions"
+              disabled={numQuestions >= MAX_QUESTIONS}
+              onClick={() => commitNumQuestions(String(numQuestions + 5))}
+            >
+              <Plus size={18} />
+            </button>
+          </div>
+        </div>
+
+        {error && <p role="alert" className="notice notice-bad">{error}</p>}
+
+        <button type="button" onClick={startQuiz} disabled={loading} className="btn btn-primary w-full !min-h-[52px] !text-base">
+          {loading ? <><Spinner size={17} /> Writing your questions…</> : "Start quiz"}
+        </button>
+      </section>
+    </div>
+  );
+}
+
+function Results({
+  quiz, answers, correct, wrongTopics, summary, loading, error, downloadingPdf, onRetrySummary, onDownload, onRestart,
+}: {
+  quiz: QuizStartResponse;
+  answers: Choice[];
+  correct: number;
+  wrongTopics: string[];
+  summary: string;
+  loading: boolean;
+  error: string;
+  downloadingPdf: boolean;
+  onRetrySummary: () => void;
+  onDownload: () => void;
+  onRestart: () => void;
+}) {
+  const total = quiz.questions.length;
+  const pct = Math.round((correct / total) * 100);
+  const circumference = 2 * Math.PI * 52;
+
+  return (
+    <div className="mx-auto w-full max-w-3xl space-y-4 px-5 py-4">
+      <section className="card flex flex-col items-center gap-7 p-7 text-center sm:flex-row sm:text-left">
+        <div className="relative size-36 shrink-0">
+          <svg viewBox="0 0 120 120" className="size-full -rotate-90" aria-hidden>
+            <circle cx="60" cy="60" r="52" fill="none" stroke="var(--fill-2)" strokeWidth="10" />
+            {correct > 0 && (
+              <circle
+                cx="60" cy="60" r="52" fill="none" stroke="var(--accent)" strokeWidth="10" strokeLinecap="round"
+                strokeDasharray={`${(correct / total) * circumference} ${circumference}`}
+              />
+            )}
+          </svg>
+          <span className="absolute inset-0 flex items-center justify-center text-3xl font-bold tabular-nums">{pct}%</span>
+        </div>
+        <div className="min-w-0">
+          <h1 className="text-3xl font-bold">{pct >= 80 ? "Great work!" : pct >= 50 ? "Good effort!" : "Keep practising!"}</h1>
+          <p className="mt-2 text-label-2">
+            You got {correct} of {total} right in {SUBJECTS[quiz.level]?.[quiz.subject] ?? quiz.subject}, {levelLabel(quiz.level)}.
+          </p>
+          {wrongTopics.length > 0 && (
+            <div className="mt-4">
+              <p className="mb-2 text-sm font-medium">Topics to brush up on</p>
+              <div className="flex flex-wrap justify-center gap-1.5 sm:justify-start">
+                {wrongTopics.map((t) => <span key={t} className="chip">{t}</span>)}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="card p-6" aria-live="polite">
+        <h2 className="text-lg font-semibold">Eddy’s feedback</h2>
+        {summary ? (
+          <RichText text={summary} className="mt-2 text-label-2" />
+        ) : loading ? (
+          <p className="mt-3 flex items-center gap-2.5 text-label-2"><Spinner size={16} /> Looking over your answers…</p>
+        ) : null}
+        {error && (
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <p className="notice notice-bad min-w-0 flex-1">{error}</p>
+            {!summary && !loading && <button type="button" onClick={onRetrySummary} className="btn btn-quiet">Try again</button>}
+          </div>
+        )}
+      </section>
+
+      <section className="card px-6 py-2">
+        <h2 className="pb-1 pt-4 text-lg font-semibold">Review your answers</h2>
+        <div className="divide-y divide-line">
+          {quiz.questions.map((q, i) => {
+            const right = answers[i] === q.answer;
+            return (
+              <details key={q.id ?? i} className="group py-1">
+                <summary className="flex min-h-12 cursor-pointer list-none items-start gap-3 py-3 [&::-webkit-details-marker]:hidden">
+                  <span className={`mt-0.5 shrink-0 ${right ? "text-good" : "text-bad"}`}>
+                    {right ? <Check size={19} /> : <X size={19} />}
+                    <span className="sr-only">{right ? "Correct" : "Incorrect"}</span>
+                  </span>
+                  <RichText inline text={q.question} className="min-w-0 flex-1 text-[0.9375rem]" />
+                  <ChevronDown size={18} className="mt-0.5 shrink-0 text-label-3 transition-transform group-open:rotate-180" />
+                </summary>
+                <div className="space-y-2 pb-4 pl-8 text-[0.9375rem] text-label-2">
+                  {!right && answers[i] && (
+                    <p>You chose {answers[i]}: <RichText inline text={q.options[answers[i]]} /></p>
+                  )}
+                  <p className="text-label">Answer {q.answer}: <RichText inline text={q.options[q.answer]} /></p>
+                  {q.explanation && <RichText text={q.explanation} />}
+                </div>
+              </details>
+            );
+          })}
+        </div>
+      </section>
+
+      <div className="flex flex-col gap-3 pt-2 sm:flex-row">
+        <button type="button" onClick={onRestart} className="btn btn-primary flex-1">New quiz</button>
+        <button type="button" onClick={onDownload} disabled={!summary || downloadingPdf} className="btn btn-quiet flex-1">
+          {downloadingPdf ? <><Spinner size={16} /> Preparing PDF…</> : <><Download size={17} /> Download PDF</>}
+        </button>
+      </div>
+    </div>
   );
 }

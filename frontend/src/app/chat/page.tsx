@@ -1,13 +1,10 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
-import { InlineMath, BlockMath } from 'react-katex';
-import 'katex/dist/katex.min.css';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { onAuthStateChanged, type User } from 'firebase/auth';
-import { getAuthClient, getFirestoreClient } from 'firebase/firebaseClient';
+import { getFirestoreClient } from 'firebase/firebaseClient';
 import {
   collection,
   addDoc,
@@ -23,8 +20,18 @@ import {
   Timestamp,
   serverTimestamp,
 } from 'firebase/firestore';
-import { Home, BookOpen, Pencil, Pin, PinOff, RefreshCw, Clock3 } from 'lucide-react';
-import { CATEGORY_SUBJECT_LIST } from './consts';
+import {
+  ArrowUp, Check, ChevronDown, Copy, House, ListChecks, PanelLeft, Paperclip,
+  Pencil, Pin, PinOff, RefreshCw, SquarePen, Trash2, X,
+} from 'lucide-react';
+import RichText from '@/components/RichText';
+import UserMenu from '@/components/UserMenu';
+import { ConfirmDialog, PageLoader, Segmented, Spinner } from '@/components/ui/controls';
+import { LiquidGlass } from '@/components/ui/liquid-glass';
+import { useAuthUser } from '@/hooks/useAuthUser';
+import { BackendError, backendBaseUrl, backendError, friendlyBackendError } from '@/lib/backend';
+import { LEVEL_OPTIONS, isLevel, levelLabel, type Level as LevelKey } from '@/lib/education';
+import { relativeTime } from '@/lib/utils';
 import StudentProfilePanel from '@/components/StudentProfilePanel';
 import { useProfile } from '@/hooks/useProfile';
 import { buildProfileUpdatePreview, mergeStudentProfile } from '@/lib/profileMerge';
@@ -32,19 +39,11 @@ import {
   refreshProfileFromSession,
 } from '@/lib/profileRefreshApi';
 
-function backendBaseUrl() {
-  const url = process.env.NEXT_PUBLIC_BACKEND_URL?.trim();
-  if (!url) return '';
-  return url.replace(/\/+$/, '');
-}
-
 const AUTO_PROFILE_REFRESH_MIN_MESSAGES = 6;
 const AUTO_PROFILE_REFRESH_MIN_USER_MESSAGES = 2;
 const AUTO_PROFILE_REFRESH_SESSION_COOLDOWN_MS = 15 * 60 * 1000;
 const AUTO_PROFILE_REFRESH_PROFILE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const AUTO_PROFILE_REFRESH_MIN_GROWTH_AFTER_RECENT_PROFILE_UPDATE = 6;
-
-type LevelKey = keyof typeof CATEGORY_SUBJECT_LIST;
 
 type ChatMessage = {
   sender: 'user' | 'bot' | 'system';
@@ -53,6 +52,7 @@ type ChatMessage = {
   imageUrl?: string;
   firestoreId?: string;
   pinned?: boolean;
+  failed?: boolean;
 };
 
 type SessionMeta = {
@@ -83,17 +83,9 @@ function isMobileDevice() {
   return /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 }
 
-function relativeTime(date: Date): string {
-  const now = Date.now();
-  const diff = now - date.getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  if (days < 7) return `${days}d ago`;
-  return date.toLocaleDateString();
+/** Strips markdown and math markers for the short pinned preview. */
+function plainPreview(text: string) {
+  return text.replace(/\*\*|^#+\s*|`|\$+|\\[()[\]]/gm, '');
 }
 
 function toOptionalDate(value: unknown): Date | undefined {
@@ -108,15 +100,15 @@ function ChatInner() {
   const searchParams = useSearchParams();
   const sessionIdParam = searchParams.get('session');
 
-  const [authUser, setAuthUser] = useState<User | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const { user: authUser, checked: authChecked } = useAuthUser({ required: true });
   const [selectedLevel, setSelectedLevel] = useState<LevelKey | ''>('');
   const [input, setInput] = useState('');
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [pinnedPanelOpen, setPinnedPanelOpen] = useState(false);
-  const [pendingPinIdx, setPendingPinIdx] = useState<number | null>(null);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [sessionToDelete, setSessionToDelete] = useState<SessionMeta | null>(null);
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const [forceSyncUsedToday, setForceSyncUsedToday] = useState(false);
   const backgroundSweepDoneRef = useRef(false);
@@ -139,12 +131,12 @@ function ChatInner() {
   const [renameValue, setRenameValue] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const textInputRef = useRef<HTMLInputElement>(null);
+  const textInputRef = useRef<HTMLTextAreaElement>(null);
   const chatScrollRef = useRef<HTMLElement | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const [isNearBottom, setIsNearBottom] = useState(true);
-  const shouldAutoScrollRef = useRef(true);
+  const chatContentRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const releasedAtRef = useRef(0);
   const prevLevelRef = useRef<LevelKey | ''>('');
   const skipNextSessionLoadRef = useRef<string | null>(null);
   const conversationHistory = useRef<Array<{ sender: 'user' | 'bot'; text: string }>>([]);
@@ -160,14 +152,9 @@ function ChatInner() {
   useEffect(() => {
     if (profileLevelApplied.current) return;
     if (!userProfile?.educationalLevel) return;
-    const level = userProfile.educationalLevel as LevelKey;
-    if (level in CATEGORY_SUBJECT_LIST) {
-      setSelectedLevel(level);
-      profileLevelApplied.current = true;
-    } else {
-      setSelectedLevel('psle');
-      profileLevelApplied.current = true;
-    }
+    const level = userProfile.educationalLevel;
+    setSelectedLevel(isLevel(level) ? level : 'psle');
+    profileLevelApplied.current = true;
   }, [userProfile]);
 
   useEffect(() => {
@@ -177,19 +164,11 @@ function ChatInner() {
   const [kbLiftPx, setKbLiftPx] = useState(0);
   const inputBarRef = useRef<HTMLFormElement>(null);
   const [inputBarH, setInputBarH] = useState(76);
-  const [attachmentBarH, setAttachmentBarH] = useState(0);
 
-  // ─── Auth ──────────────────────────────────────────────────────────────────
+  // Allow one background sweep per signed-in user.
   useEffect(() => {
-    const auth = getAuthClient();
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setAuthUser(user);
-      setAuthChecked(true);
-      backgroundSweepDoneRef.current = false;
-      if (!user) router.replace('/signin');
-    });
-    return () => unsub();
-  }, [router]);
+    backgroundSweepDoneRef.current = false;
+  }, [authUser]);
 
   // ─── Force Sync daily limit ────────────────────────────────────────────────
   useEffect(() => {
@@ -299,6 +278,7 @@ function ChatInner() {
   // ─── Load messages for a session ──────────────────────────────────────────
   const loadSessionMessages = async (sessionId: string, uid: string) => {
     setSessionMessagesLoading(true);
+    stickToBottomRef.current = true;
     setMessages([]);
     setPinnedPanelOpen(false);
     conversationHistory.current = [];
@@ -349,7 +329,7 @@ function ChatInner() {
       const sessionsRef = collection(db, 'users', authUser.uid, 'chatSessions');
       const newDoc = await addDoc(sessionsRef, {
         title: 'New Chat',
-        level: null,
+        level: selectedLevel || null,
         subject: null,
         createdAt: serverTimestamp(),
         lastMessageAt: serverTimestamp(),
@@ -361,7 +341,7 @@ function ChatInner() {
       const newSession: SessionMeta = {
         id: newDoc.id,
         title: 'New Chat',
-        level: null,
+        level: selectedLevel || null,
         subject: null,
         createdAt: new Date(),
         lastMessageAt: new Date(),
@@ -385,15 +365,18 @@ function ChatInner() {
   const createNewSession = async () => {
     setMessages([]);
     conversationHistory.current = [];
-    setSelectedLevel('');
-    prevLevelRef.current = '';
+    setInput('');
+    setImageFile(null);
+    setPinnedPanelOpen(false);
     setCurrentSessionId(null);
     currentSessionIdRef.current = null;
     router.replace('/chat');
+    if (!isDesktop) setIsSidebarOpen(false);
   };
 
   // ─── Switch to an existing session ────────────────────────────────────────
   const switchSession = (sessionId: string) => {
+    if (!isDesktop) setIsSidebarOpen(false);
     if (sessionId === currentSessionId) return;
     setCurrentSessionId(sessionId);
     currentSessionIdRef.current = sessionId;
@@ -401,8 +384,7 @@ function ChatInner() {
   };
 
   // ─── Delete a session ─────────────────────────────────────────────────────
-  const deleteSession = async (sessionId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const deleteSession = async (sessionId: string) => {
     if (!authUser) return;
     try {
       const db = getFirestoreClient();
@@ -702,7 +684,7 @@ function ChatInner() {
         lastProfileRefreshMessageCount: analysisMessages.length,
         lastProfileRefreshReason: null,
       });
-      setProfileRefreshNotice('Your profile was updated from recent conversation.');
+      setProfileRefreshNotice('Your profile was updated from this conversation.');
     } catch (error) {
       console.error('Automatic profile refresh failed:', error);
       await updateSessionRefreshMetadata(sessionId, {
@@ -751,26 +733,19 @@ function ChatInner() {
   };
 
   // ─── Level system messages ─────────────────────────────────────────────────
-  function formatLevel(level: string) {
-    if (level === 'psle') return 'PSLE';
-    if (level === 'o_level') return 'O Level';
-    if (level === 'a_level') return 'A Level';
-    return level;
-  }
-
   useEffect(() => {
     if (!selectedLevel) return;
     const prev = prevLevelRef.current;
     if (prev === selectedLevel) return;
-    const formatted = formatLevel(selectedLevel);
+    const formatted = levelLabel(selectedLevel);
     setMessages((prevMsgs) => [
       ...prevMsgs,
       {
         sender: 'system',
         text:
           prev === ''
-            ? `🔔 Level has been set to ${formatted}`
-            : `🔔 Level changed to ${formatted}`,
+            ? `Level set to ${formatted}`
+            : `Level changed to ${formatted}`,
       },
     ]);
     prevLevelRef.current = selectedLevel;
@@ -791,7 +766,7 @@ function ChatInner() {
     return () => clearTimeout(t);
   }, [authChecked, sessionMessagesLoading, useIOSKeyboardFix]);
 
-  // ─── Input bar / attachment measurements ──────────────────────────────────
+  // ─── Input bar measurements ──────────────────────────────────
   useEffect(() => {
     if (useIOSKeyboardFix) {
       const t = setTimeout(() => textInputRef.current?.focus(), 150);
@@ -810,20 +785,19 @@ function ChatInner() {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+    // The composer only mounts once auth resolves.
+  }, [authUser]);
 
+  // Grow the text box with its content, up to a limit.
   useEffect(() => {
-    const el = document.getElementById('attachment-bar');
-    if (!el) { setAttachmentBarH(0); return; }
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.height >= 0) setAttachmentBarH(rect.height);
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [imageFile]);
+    const el = textInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+  }, [input, authUser]);
+
+  const imagePreview = useMemo(() => (imageFile ? URL.createObjectURL(imageFile) : null), [imageFile]);
+  useEffect(() => () => { if (imagePreview) URL.revokeObjectURL(imagePreview); }, [imagePreview]);
 
   // ─── iOS keyboard fix ──────────────────────────────────────────────────────
   useEffect(() => {
@@ -862,11 +836,17 @@ function ChatInner() {
           if (!line.startsWith('data: ')) continue;
           const jsonStr = line.slice('data: '.length).trim();
           if (!jsonStr) continue;
+          let evt: { type?: string; delta?: unknown; error?: unknown };
           try {
-            const evt = JSON.parse(jsonStr);
-            if (evt.type === 'delta' && typeof evt.delta === 'string') onDelta(evt.delta);
-            else if (evt.type === 'error') throw new Error(evt.error || 'Stream error');
-          } catch { /* ignore partial */ }
+            evt = JSON.parse(jsonStr);
+          } catch {
+            continue; // ignore malformed events
+          }
+          if (evt.type === 'delta' && typeof evt.delta === 'string') onDelta(evt.delta);
+          else if (evt.type === 'error') {
+            console.error('[chat] backend stream error:', evt.error);
+            throw new BackendError('Eddy ran into a problem while answering. Please try again in a moment.');
+          }
         }
       }
     }
@@ -912,7 +892,7 @@ function ChatInner() {
     const userMessage = input;
     setInput('');
     setLoading(true);
-    shouldAutoScrollRef.current = true;
+    stickToBottomRef.current = true;
 
     const isFirstMessage = messages.filter((m) => m.sender === 'user').length === 0;
     const userText = imageFile ? `${userMessage || ''}\n[Image uploaded]` : userMessage;
@@ -946,7 +926,7 @@ function ChatInner() {
         });
       }
 
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) throw await backendError(res);
 
       let acc = '';
       await streamSSE(res, (delta) => {
@@ -959,6 +939,7 @@ function ChatInner() {
       });
 
       clearTimeout(timeoutId);
+      if (!acc) throw new BackendError('Eddy didn’t send a reply. Please try again.');
       setImageFile(null);
       conversationHistory.current.push({ sender: 'bot', text: acc });
 
@@ -987,12 +968,16 @@ function ChatInner() {
       }
     } catch (err) {
       clearTimeout(timeoutId);
-      const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+      console.error('Error sending message:', err);
+      // Put the question back so it can be resent without retyping.
+      setInput((current) => current || userMessage);
+      if (conversationHistory.current.at(-1)?.sender === 'user') conversationHistory.current.pop();
       setMessages((prev) => {
         const next = [...prev];
         next[next.length - 1] = {
           sender: 'bot',
-          text: isTimeout ? 'Request timed out, please try again.' : `Error: ${String(err)}`,
+          text: friendlyBackendError(err),
+          failed: true,
         };
         return next.slice(-40);
       });
@@ -1002,41 +987,48 @@ function ChatInner() {
     }
   };
 
-  // ─── Auto-scroll ───────────────────────────────────────────────────────────
+  // ─── Auto-scroll: follow new content until the reader scrolls up ───────────
   useEffect(() => {
     const el = chatScrollRef.current;
-    if (!el) return;
-    if (!isNearBottom && !shouldAutoScrollRef.current) return;
-    requestAnimationFrame(() => {
-      el.scrollTo({ top: el.scrollHeight, behavior: shouldAutoScrollRef.current ? 'smooth' : 'auto' });
-      shouldAutoScrollRef.current = false;
+    const content = chatContentRef.current;
+    if (!el || !content) return;
+    const ro = new ResizeObserver(() => {
+      if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
     });
-  }, [messages, isNearBottom]);
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [authUser]);
 
   useEffect(() => {
     const inputEl = textInputRef.current;
     if (!inputEl) return;
     const onFocus = () => {
-      requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ block: 'end' }));
+      requestAnimationFrame(() => {
+        const el = chatScrollRef.current;
+        if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+      });
     };
     inputEl.addEventListener('focus', onFocus);
     return () => inputEl.removeEventListener('focus', onFocus);
-  }, []);
+  }, [authUser]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const mediaQuery = window.matchMedia('(min-width: 768px)');
-    const updateDesktop = () => setIsDesktop(mediaQuery.matches);
+    const updateDesktop = () => {
+      setIsDesktop(mediaQuery.matches);
+      setIsSidebarOpen(mediaQuery.matches);
+    };
     updateDesktop();
     mediaQuery.addEventListener('change', updateDesktop);
     return () => mediaQuery.removeEventListener('change', updateDesktop);
   }, []);
 
   const chatBottomPadStyle: React.CSSProperties = useMemo(() => {
-    const base = inputBarH + attachmentBarH + 12;
+    const base = inputBarH + 20;
     const extra = useIOSKeyboardFix ? kbLiftPx : 0;
-    return { paddingBottom: `calc(${Math.max(0, base + extra)}px + var(--safe-bottom, 0px))` };
-  }, [inputBarH, attachmentBarH, kbLiftPx, useIOSKeyboardFix]);
+    return { paddingBottom: `${Math.max(0, base + extra)}px` };
+  }, [inputBarH, kbLiftPx, useIOSKeyboardFix]);
 
   const inputBarPositionStyle: React.CSSProperties = useMemo(() => {
     if (!useIOSKeyboardFix) return {};
@@ -1074,253 +1066,139 @@ function ChatInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authUser, userProfile, sessionsLoading, sessionMessagesLoading]);
 
-  if (!authChecked) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-black">
-        <div className="w-6 h-6 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-      </div>
-    );
-  }
-  if (!authUser) return null;
+  const copyMessage = async (idx: number, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx((c) => (c === idx ? null : c)), 1600);
+    } catch (e) {
+      console.error('Copy failed:', e);
+    }
+  };
 
-  const desktopShiftStyle: React.CSSProperties = isDesktop
-    ? { marginLeft: isSidebarOpen ? '280px' : '56px' }
-    : {};
+  const releaseFromBottom = () => {
+    stickToBottomRef.current = false;
+    releasedAtRef.current = performance.now();
+  };
+
+  const updateStickToBottom = () => {
+    const el = chatScrollRef.current;
+    // Ignore scroll events still queued from our own auto-scroll.
+    if (performance.now() - releasedAtRef.current < 150) return;
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 60) stickToBottomRef.current = true;
+  };
+
+  const pickPrompt = (prompt: string) => {
+    setInput(prompt);
+    textInputRef.current?.focus();
+  };
+
+  if (!authChecked || !authUser) return <PageLoader />;
+
+  const conversation = messages.filter((m) => m.sender !== 'system');
+  const pinnedCount = messages.filter((m) => m.pinned).length;
+  const isEmpty = !sessionMessagesLoading && conversation.length === 0;
+  const canSync = !!currentSessionId && conversation.length >= 2;
+  const isSyncing = isManualRefreshing || isRefreshingProfile;
+  const currentTitle = sessions.find((x) => x.id === currentSessionId)?.title;
+  const canSend = !loading && (!!input.trim() || !!imageFile);
 
   return (
     <div
-      className="flex flex-col min-h-[100dvh] h-[100dvh] min-h-0 bg-black text-white"
+      className="fixed inset-0 h-dvh overflow-hidden"
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <div
-        className="flex min-h-0 flex-1 flex-col transition-[margin-left] duration-200 ease-out"
-        style={desktopShiftStyle}
-      >
-        <Header
-          selectedLevel={selectedLevel}
-          setSelectedLevel={setSelectedLevel}
-          pinnedCount={messages.filter((m) => m.pinned).length}
-          onTogglePinPanel={() => setPinnedPanelOpen((v) => !v)}
-        />
-
-      {(profileRefreshNotice || profileRefreshError) && (
-        <div className="border-b border-gray-800 bg-[#060913]">
-          <div className="w-full max-w-none px-6 md:px-10 lg:px-16 py-3">
-            <div
-              className={`rounded-2xl border px-4 py-3 text-sm ${
-                profileRefreshError
-                  ? 'border-red-900/60 bg-red-950/30 text-red-200'
-                  : 'border-blue-900/40 bg-blue-950/20 text-blue-100'
-              }`}
-            >
-              {profileRefreshError ?? profileRefreshNotice}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {isDraggingFile && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60">
-          <div className="rounded-2xl border border-gray-700 bg-black px-6 py-4 text-white">
-            Drop image to upload
-          </div>
-        </div>
-      )}
-
-      {/* Sidebar overlay */}
-      <div
-        className={`fixed inset-0 z-40 transition-opacity md:hidden ${isSidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
-        aria-hidden={!isSidebarOpen}
-      >
+      {/* Drawer scrim, phones only */}
+      {isSidebarOpen && !isDesktop && (
         <button
           type="button"
           onClick={() => setIsSidebarOpen(false)}
-          className="absolute inset-0 bg-black/40"
+          className="fixed inset-0 z-[55] bg-black/40"
           aria-label="Close sidebar"
         />
-      </div>
+      )}
 
-      {/* Sidebar */}
+      {/* ── Sidebar: an inset glass panel ── */}
       <aside
-        className={`fixed left-0 top-0 z-50 h-full bg-slate-900 border-r border-blue-900/40 flex flex-col overflow-hidden transition-[width] duration-200 ease-out ${
-          isSidebarOpen ? 'w-[280px]' : 'w-0 md:w-14'
+        aria-label="Chats"
+        inert={!isSidebarOpen}
+        className={`glass glass-thick !fixed bottom-3 left-3 top-3 z-[60] flex w-[min(290px,calc(100vw-4rem))] flex-col transition-transform duration-300 ease-out ${
+          isSidebarOpen ? '' : '-translate-x-[calc(100%+2rem)]'
         }`}
       >
-        {/* Sidebar header — burger always visible */}
-        <div className="h-[72px] flex-shrink-0 flex items-center px-3 gap-3">
-          <button
-            type="button"
-            onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-            className="p-2 rounded-full hover:bg-gray-900 flex-shrink-0"
-            aria-label="Toggle sidebar"
-          >
-            {isSidebarOpen ? '✕' : '☰'}
+        <div className="flex h-16 shrink-0 items-center justify-between pl-4 pr-2.5">
+          <Link href="/dashboard" className="flex items-center gap-2 rounded-full pr-2">
+            <Image src="/Eddy.png" alt="" width={29} height={32} />
+            <span className="font-semibold tracking-tight">Eduble</span>
+          </Link>
+          <button type="button" onClick={() => setIsSidebarOpen(false)} className="icon-btn" aria-label="Hide sidebar">
+            {isDesktop ? <PanelLeft size={19} /> : <X size={19} />}
           </button>
-          <div className={`transition-opacity duration-150 ${isSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
-            <span className="font-semibold text-white whitespace-nowrap">Eduble</span>
-          </div>
         </div>
 
-        {/* Collapsed: + button right below burger */}
-        {!isSidebarOpen && (
-          <div className="px-3 pb-2 flex-shrink-0">
-            <button
-              onClick={() => { createNewSession(); }}
-              className="w-full flex items-center justify-center rounded-xl bg-white text-black font-bold text-lg py-2 hover:opacity-80 transition"
-              aria-label="New Chat"
-            >
-              +
-            </button>
-          </div>
-        )}
+        <div className="shrink-0 px-3">
+          <button type="button" onClick={createNewSession} className="btn btn-primary w-full">
+            <SquarePen size={17} /> New chat
+          </button>
+        </div>
 
-        {/* Expanded: profile with sync action, then New Chat button */}
-        {isSidebarOpen && (
-          <>
-            <div className="px-3 pt-2 pb-2 flex-shrink-0">
-              <div className="relative">
-                <StudentProfilePanel mode="compact" />
-                {currentSessionId && messages.filter((m) => m.sender === 'user' || m.sender === 'bot').length >= 2 && (
-                  <div
-                    className="absolute bottom-2 right-2"
-                    title={
-                      forceSyncUsedToday
-                        ? 'Force Sync on cooldown, please try again tomorrow'
-                        : 'Force Sync Now'
-                    }
-                  >
-                    <button
-                      onClick={handleManualProfileRefresh}
-                      disabled={forceSyncUsedToday || isManualRefreshing || isRefreshingProfile}
-                      aria-label={
-                        forceSyncUsedToday
-                          ? 'Force sync on cooldown'
-                          : isManualRefreshing || isRefreshingProfile
-                            ? 'Syncing profile'
-                            : 'Force sync profile'
-                      }
-                      className={`inline-flex h-8 w-8 items-center justify-center rounded-full border shadow-sm transition ${
-                        forceSyncUsedToday
-                          ? 'border-gray-800 bg-gray-900 text-gray-600 cursor-not-allowed'
-                          : 'border-blue-500/30 bg-black/90 text-blue-300 hover:border-blue-400/60 hover:text-white'
-                      } ${isManualRefreshing || isRefreshingProfile ? 'opacity-80' : ''}`}
-                    >
-                      {isManualRefreshing ? (
-                        <RefreshCw size={14} className="animate-spin" />
-                      ) : forceSyncUsedToday ? (
-                        <Clock3 size={14} />
-                      ) : (
-                        <RefreshCw size={14} />
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="px-3 pb-2 flex-shrink-0">
-              <button
-                onClick={() => { createNewSession(); }}
-                className="w-full flex items-center justify-center gap-2 rounded-xl bg-white text-black text-sm font-semibold py-2.5 hover:opacity-80 transition"
-              >
-                + New Chat
-              </button>
-            </div>
-          </>
-        )}
-
-        {/* Session list */}
-        <div className={`flex-1 overflow-y-auto px-3 py-2 space-y-1 transition-opacity duration-150 ${isSidebarOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+        <div className="mt-3 min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-3 pb-3">
           {sessionsLoading ? (
-            Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="h-14 rounded-xl bg-gray-800/40 animate-pulse" />
-            ))
+            Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-14 animate-pulse rounded-2xl bg-fill" />)
           ) : sessions.length === 0 ? (
-            <p className="text-xs text-gray-600 px-2 py-4 text-center">No chats yet. Start one above!</p>
+            <p className="px-2 py-6 text-center text-sm text-label-2">Your chats will appear here.</p>
           ) : (
             sessions.map((session) => {
-              const isRenaming = renamingSessionId === session.id;
-              const activeClass = session.id === currentSessionId
-                ? 'bg-blue-500/10 border border-blue-500/30'
-                : 'hover:bg-gray-900';
-
-              if (isRenaming) {
+              const active = session.id === currentSessionId;
+              if (renamingSessionId === session.id) {
                 return (
-                  <div
+                  <input
                     key={session.id}
-                    className={`rounded-xl px-3 py-3 flex items-start gap-2 ${activeClass}`}
-                  >
-                    <div className="flex-1 min-w-0">
-                      <input
-                        autoFocus
-                        value={renameValue}
-                        onChange={(e) => setRenameValue(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') renameSession(session.id, renameValue);
-                          if (e.key === 'Escape') setRenamingSessionId(null);
-                        }}
-                        onBlur={() => renameSession(session.id, renameValue)}
-                        className="w-full bg-transparent border-b border-blue-500/50 text-sm text-white focus:outline-none py-0.5"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-0.5 flex-shrink-0">
-                      <button
-                        onClick={(e) => { e.stopPropagation(); deleteSession(session.id, e); }}
-                        className="p-1 rounded hover:bg-gray-700 text-gray-500 hover:text-red-400 transition-colors"
-                        aria-label="Delete session"
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /><path d="M9 6V4h6v2" />
-                        </svg>
-                      </button>
-                      <button
-                        onClick={() => setRenamingSessionId(null)}
-                        className="p-1 rounded hover:bg-gray-700 text-blue-400 transition-colors"
-                        aria-label="Cancel rename"
-                      >
-                        <Pencil size={14} />
-                      </button>
-                    </div>
-                  </div>
+                    autoFocus
+                    aria-label="Chat name"
+                    value={renameValue}
+                    onChange={(e) => setRenameValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') renameSession(session.id, renameValue);
+                      if (e.key === 'Escape') { setRenameValue(''); setRenamingSessionId(null); }
+                    }}
+                    onBlur={() => renameSession(session.id, renameValue)}
+                    className="field"
+                  />
                 );
               }
-
               return (
-                <div
-                  key={session.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => switchSession(session.id)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') switchSession(session.id); }}
-                  className={`group w-full text-left rounded-xl px-3 py-3 transition flex items-start gap-2 cursor-pointer ${activeClass}`}
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-medium text-white truncate">{session.title}</div>
-                    <div className="flex items-center gap-2 mt-0.5">
-                      {session.level && (
-                        <span className="text-[10px] text-gray-500 uppercase">{session.level.replace('_', ' ')}</span>
-                      )}
-                      <span className="text-[10px] text-gray-600">{relativeTime(session.lastMessageAt)}</span>
-                    </div>
-                  </div>
-                  <div className="flex flex-col gap-0.5 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div key={session.id} className={`group relative rounded-2xl transition-colors ${active ? 'bg-fill-2' : 'hover:bg-fill'}`}>
+                  <button
+                    type="button"
+                    onClick={() => switchSession(session.id)}
+                    aria-current={active ? 'true' : undefined}
+                    className="block w-full rounded-2xl px-3.5 py-2.5 text-left group-focus-within:pr-20 group-hover:pr-20 [@media(hover:none)]:pr-20"
+                  >
+                    <span className="block truncate text-sm font-medium">{session.title}</span>
+                    <span className="mt-0.5 block truncate text-xs text-label-2">
+                      {session.level && `${levelLabel(session.level)} · `}{relativeTime(session.lastMessageAt)}
+                    </span>
+                  </button>
+                  <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
                     <button
-                      onClick={(e) => deleteSession(session.id, e)}
-                      className="p-1 rounded hover:bg-gray-700 text-gray-500 hover:text-red-400 transition-colors"
-                      aria-label="Delete session"
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /><path d="M9 6V4h6v2" />
-                      </svg>
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); setRenamingSessionId(session.id); setRenameValue(session.title); }}
-                      className="p-1 rounded hover:bg-gray-700 text-gray-500 hover:text-blue-400 transition-colors"
-                      aria-label="Rename session"
+                      type="button"
+                      onClick={() => { setRenamingSessionId(session.id); setRenameValue(session.title); }}
+                      className="icon-btn !size-8"
+                      aria-label={`Rename ${session.title}`}
                     >
                       <Pencil size={14} />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setSessionToDelete(session)}
+                      className="icon-btn !size-8 hover:!text-bad"
+                      aria-label={`Delete ${session.title}`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
                   </div>
                 </div>
               );
@@ -1328,271 +1206,271 @@ function ChatInner() {
           )}
         </div>
 
-        {/* Sidebar footer nav */}
-        <div className={`px-3 py-3 flex-shrink-0 space-y-1 ${isSidebarOpen ? 'border-t border-blue-900/40' : ''}`}>
-          {isSidebarOpen ? (
-            <>
-              <Link
-                href="/dashboard"
-                onClick={() => setIsSidebarOpen(false)}
-                className="flex items-center gap-3 rounded-xl px-4 py-2.5 text-sm text-gray-400 hover:text-white hover:bg-gray-800/50 transition"
-              >
-                <Home size={16} />
-                Dashboard
-              </Link>
-              <Link
-                href="/quizmode"
-                onClick={() => setIsSidebarOpen(false)}
-                className="flex items-center gap-3 rounded-xl px-4 py-2.5 text-sm text-gray-400 hover:text-white hover:bg-gray-800/50 transition"
-              >
-                <BookOpen size={16} />
-                Quiz Mode
-              </Link>
-            </>
-          ) : (
-            <>
-              <Link
-                href="/dashboard"
-                className="flex items-center justify-center rounded-xl py-2.5 text-gray-400 hover:text-white hover:bg-gray-800/50 transition"
-                aria-label="Dashboard"
-              >
-                <Home size={18} />
-              </Link>
-              <Link
-                href="/quizmode"
-                className="flex items-center justify-center rounded-xl py-2.5 text-gray-400 hover:text-white hover:bg-gray-800/50 transition"
-                aria-label="Quiz Mode"
-              >
-                <BookOpen size={18} />
-              </Link>
-            </>
+        <div className="shrink-0 space-y-2 border-t border-line p-3">
+          <StudentProfilePanel mode="compact" />
+          {canSync && (
+            <button
+              type="button"
+              onClick={handleManualProfileRefresh}
+              disabled={forceSyncUsedToday || isSyncing}
+              title="Let Eddy update your learning profile from this conversation. Available once a day."
+              className="flex min-h-10 w-full items-center justify-center gap-2 rounded-full text-sm font-medium text-accent-text transition-colors hover:bg-fill disabled:text-label-3 disabled:hover:bg-transparent"
+            >
+              <RefreshCw size={15} className={isSyncing ? 'animate-spin' : ''} />
+              {isSyncing ? 'Updating profile…' : forceSyncUsedToday ? 'Profile update used today' : 'Update profile from this chat'}
+            </button>
           )}
+          <div className="flex items-center gap-1">
+            <Link href="/dashboard" className="btn btn-quiet flex-1 !min-h-10 !px-3 !text-sm"><House size={16} /> Home</Link>
+            <Link href="/quizmode" className="btn btn-quiet flex-1 !min-h-10 !px-3 !text-sm"><ListChecks size={16} /> Quiz</Link>
+            <UserMenu user={authUser} placement="up" />
+          </div>
         </div>
       </aside>
 
-      {/* CHAT AREA */}
-      <div className="relative flex-1 min-h-0 overflow-hidden">
-      <main
-        ref={chatScrollRef as React.Ref<HTMLElement>}
-        className={`flex-1 min-h-0 h-full overflow-y-auto overscroll-contain transition-[padding-right] duration-200 ${pinnedPanelOpen ? 'lg:pr-80 xl:pr-[22rem]' : ''}`}
-        onClick={() => textInputRef.current?.focus()}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-          setIsNearBottom(distanceFromBottom < 140);
-        }}
-      >
-        <div className="w-full max-w-none px-6 md:px-10 lg:px-16 py-8 space-y-6" style={chatBottomPadStyle}>
-          {sessionMessagesLoading ? (
-            <div className="flex items-center justify-center py-20">
-              <div className="flex flex-col items-center gap-3">
-                <div className="w-6 h-6 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                <span className="text-sm text-gray-500">Loading conversation...</span>
+      {/* ── Conversation pane ── */}
+      <div className={`relative h-full transition-[margin] duration-300 ease-out ${isSidebarOpen && isDesktop ? 'ml-[306px]' : ''}`}>
+        {/* Toolbar floats; messages scroll beneath it */}
+        <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-10 h-24 bg-gradient-to-b from-bg via-bg/70 to-transparent" />
+        <header className="absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5">
+          {!(isSidebarOpen && isDesktop) && (
+            <LiquidGlass radius={24} className="flex shrink-0 p-1">
+              <button type="button" onClick={() => setIsSidebarOpen(true)} className="icon-btn" aria-label="Show chats">
+                <PanelLeft size={19} />
+              </button>
+              <button type="button" onClick={createNewSession} className="icon-btn" aria-label="New chat">
+                <SquarePen size={18} />
+              </button>
+            </LiquidGlass>
+          )}
+          <h1 className="min-w-0 flex-1 truncate px-2 text-center text-[0.9375rem] font-semibold sm:text-left">
+            {currentTitle ?? 'New chat'}
+          </h1>
+          <LiquidGlass radius={24} className="flex shrink-0 items-center p-1">
+            <LevelSelect selectedLevel={selectedLevel} setSelectedLevel={setSelectedLevel} />
+            <button
+              type="button"
+              onClick={() => setPinnedPanelOpen((v) => !v)}
+              className="icon-btn relative"
+              aria-expanded={pinnedPanelOpen}
+              aria-label={`Pinned messages, ${pinnedCount}`}
+              title="Pinned messages"
+            >
+              <Pin size={18} />
+              {pinnedCount > 0 && (
+                <span className="absolute right-0 top-0 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent px-1 text-[0.6875rem] font-semibold text-white">
+                  {pinnedCount}
+                </span>
+              )}
+            </button>
+          </LiquidGlass>
+        </header>
+
+        {(profileRefreshNotice || profileRefreshError) && (
+          <div role="status" className="pointer-events-none absolute inset-x-0 top-[4.75rem] z-30 flex justify-center px-4">
+            <div className={`glass glass-thick px-5 py-3 text-sm font-medium ${profileRefreshError ? 'text-bad' : ''}`} style={{ '--r': '22px' } as React.CSSProperties}>
+              {profileRefreshError ?? profileRefreshNotice}
+            </div>
+          </div>
+        )}
+
+        <main
+          ref={chatScrollRef as React.Ref<HTMLElement>}
+          className={`h-full overflow-y-auto overscroll-contain transition-[padding] duration-300 ${pinnedPanelOpen ? 'lg:pr-[336px]' : ''}`}
+          // Release on input rather than on scroll position: a reply can briefly
+          // shrink while its markdown reflows, which also moves scrollTop up.
+          onWheel={(e) => { if (e.deltaY < 0) releaseFromBottom(); }}
+          onTouchMove={releaseFromBottom}
+          onPointerDown={(e) => { if (e.target === e.currentTarget) releaseFromBottom(); }}
+          onKeyDown={(e) => { if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) releaseFromBottom(); }}
+          onScroll={updateStickToBottom}
+        >
+          <div
+            ref={chatContentRef}
+            className={`mx-auto w-full max-w-3xl px-4 pt-24 sm:px-6 ${isEmpty ? 'flex min-h-full flex-col justify-center' : 'space-y-6'}`}
+            style={chatBottomPadStyle}
+          >
+            {sessionMessagesLoading ? (
+              <div role="status" className="flex items-center justify-center gap-3 py-24 text-sm text-label-2">
+                <Spinner /> Opening conversation…
               </div>
-            </div>
-          ) : messages.length === 0 && !currentSessionId ? (
-            <div className="flex items-center justify-center h-full py-20">
-              <p className="text-gray-500 text-center">
-                Select a level and start chatting with Eddy! ✨
-              </p>
-            </div>
-          ) : messages.length === 0 && selectedLevel === '' ? (
-            <div className="flex items-center justify-center h-full py-20">
-              <p className="text-gray-500 text-center">
-                Chat with Eddy by first selecting your Educational Level! ✨
-              </p>
-            </div>
-          ) : (
-            messages.map((msg, idx) => {
-              if (msg.sender === 'system') {
+            ) : isEmpty ? (
+              <EmptyState
+                selectedLevel={selectedLevel}
+                setSelectedLevel={setSelectedLevel}
+                onPick={pickPrompt}
+              />
+            ) : (
+              messages.map((msg, idx) => {
+                if (msg.sender === 'system') {
+                  return <p key={idx} className="text-center text-xs text-label-3">{msg.text}</p>;
+                }
+                const isUser = msg.sender === 'user';
+                const isStreaming = loading && idx === messages.length - 1;
                 return (
-                  <div key={idx} className="flex justify-center">
-                    <div className="text-xs px-4 py-2 rounded-full bg-blue-500/10 text-blue-300">
-                      {msg.text}
-                    </div>
+                  <div key={idx} data-msg-idx={idx} className={`group flex flex-col scroll-mt-24 ${isUser ? 'items-end' : 'items-start'}`}>
+                    {isUser ? (
+                      <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[24px] bg-accent px-4 py-2.5 text-base leading-relaxed text-white sm:max-w-[75%]">
+                        {msg.text}
+                      </div>
+                    ) : msg.failed ? (
+                      <p role="alert" className="notice notice-bad">{msg.text}</p>
+                    ) : (
+                      <div className="flex w-full gap-3">
+                        <Image src="/Eddy.png" alt="Eddy" width={30} height={33} className="mt-0.5 hidden h-fit shrink-0 sm:block" />
+                        <div className="min-w-0 flex-1">
+                          {msg.text ? <RichText text={msg.text} /> : isStreaming ? <Thinking /> : null}
+                        </div>
+                      </div>
+                    )}
+                    {!isStreaming && !msg.failed && (
+                      <div
+                        className={`mt-1 flex transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 ${
+                          msg.pinned ? '' : 'opacity-0'
+                        } ${isUser ? '' : 'sm:ml-[34px]'}`}
+                      >
+                        <button type="button" onClick={() => copyMessage(idx, msg.text)} className="icon-btn !size-9" aria-label={copiedIdx === idx ? 'Copied' : 'Copy message'}>
+                          {copiedIdx === idx ? <Check size={15} className="text-good" /> : <Copy size={15} />}
+                        </button>
+                        {msg.firestoreId && (
+                          <button
+                            type="button"
+                            onClick={() => togglePin(idx)}
+                            className={`icon-btn !size-9 ${msg.pinned ? '!text-accent-text' : ''}`}
+                            aria-label={msg.pinned ? 'Unpin message' : 'Pin message'}
+                          >
+                            {msg.pinned ? <PinOff size={15} /> : <Pin size={15} />}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
-              }
-              const canPin = !!msg.firestoreId;
-              const isPending = pendingPinIdx === idx;
-              const pinButton = canPin ? (
-                <div className="relative flex-shrink-0 mb-1">
-                  <button
-                    onClick={() => setPendingPinIdx(isPending ? null : idx)}
-                    className={`p-1 rounded-full transition opacity-0 group-hover:opacity-100 ${msg.pinned ? 'opacity-100 text-yellow-400 hover:text-yellow-300' : 'text-gray-600 hover:text-gray-300'}`}
-                    aria-label={msg.pinned ? 'Unpin message' : 'Pin message'}
-                  >
-                    {msg.pinned ? <PinOff size={14} /> : <Pin size={14} />}
-                  </button>
-                  {isPending && (
-                    <div className={`absolute z-50 bottom-full mb-1 bg-gray-900 border border-gray-700 rounded-xl px-3 py-2 shadow-xl flex items-center gap-2 whitespace-nowrap ${msg.sender === 'user' ? 'right-0' : 'left-0'}`}>
-                      <span className="text-xs text-gray-300">
-                        {msg.pinned ? 'Remove this pin?' : 'Pin this message?'}
-                      </span>
-                      <button
-                        onClick={() => { togglePin(idx); setPendingPinIdx(null); }}
-                        className="text-xs font-medium text-white bg-blue-600 rounded-lg px-2 py-0.5 hover:bg-blue-500 transition"
-                      >
-                        Confirm
-                      </button>
-                      <button
-                        onClick={() => setPendingPinIdx(null)}
-                        className="text-xs text-gray-400 hover:text-white transition"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : null;
-              return (
-                <div key={idx} data-msg-idx={idx} className={`group flex items-end gap-2 ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  {msg.sender !== 'user' && pinButton}
-                  {msg.sender === 'user' ? (
-                    <div className="inline-block max-w-[75%] px-5 py-4 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words bg-white/90 text-black border border-gray-300">
-                      {msg.text}
-                    </div>
-                  ) : (
-                    <div className="w-[80%] min-w-[120px]">
-                      <div className={`rounded-4xl px-6 py-5 border text-sm leading-relaxed whitespace-pre-wrap text-white transition ${msg.pinned ? 'bg-yellow-500/5 border-yellow-500/30' : 'bg-blue-600/10 border-blue-500/30'}`}>
-                        {msg.text ? renderMath(msg.text) : <TypingDots />}
-                      </div>
-                    </div>
-                  )}
-                  {msg.sender === 'user' && pinButton}
-                </div>
-              );
-            })
-          )}
-          <div ref={messagesEndRef} />
-        </div>
+              })
+            )}
+          </div>
+        </main>
 
-      </main>
-      {pinnedPanelOpen && (
-        <div className="absolute inset-y-0 right-0 z-30 w-full max-w-80 border-l border-gray-800 bg-gray-950 shadow-2xl lg:w-80">
-          <div className="flex h-full flex-col">
-            <div className="flex items-center justify-between border-b border-gray-800 px-4 py-3 flex-shrink-0">
-              <div className="flex items-center gap-2">
-                <Pin size={15} className="text-yellow-400" />
-                <span className="text-sm font-semibold text-white">Pinned Messages</span>
-              </div>
-              <button onClick={() => setPinnedPanelOpen(false)} className="p-1 rounded hover:bg-gray-800 text-gray-400 hover:text-white transition">✕</button>
+        {/* Pinned messages */}
+        {pinnedPanelOpen && (
+          <section
+            aria-label="Pinned messages"
+            className="glass glass-thick !absolute bottom-3 right-3 top-[4.75rem] z-40 flex w-[min(320px,calc(100%-1.5rem))] flex-col"
+          >
+            <div className="flex shrink-0 items-center justify-between py-2.5 pl-5 pr-2.5">
+              <h2 className="font-semibold">Pinned</h2>
+              <button type="button" onClick={() => setPinnedPanelOpen(false)} className="icon-btn" aria-label="Close pinned messages"><X size={18} /></button>
             </div>
-            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-              {messages.filter((m) => m.pinned).length === 0 ? (
-                <p className="text-sm text-gray-500 text-center py-8">No pinned messages yet.<br />Hover a message and click the pin icon.</p>
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-3">
+              {pinnedCount === 0 ? (
+                <p className="px-4 py-10 text-center text-sm text-label-2">Nothing pinned yet. Use the pin under any message to keep it here.</p>
               ) : (
                 messages.map((m, idx) => !m.pinned ? null : (
                   <button
                     key={idx}
+                    type="button"
                     onClick={() => {
-                      const el = document.querySelector(`[data-msg-idx="${idx}"]`);
-                      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      document.querySelector(`[data-msg-idx="${idx}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      if (!isDesktop) setPinnedPanelOpen(false);
                     }}
-                    className="w-full text-left rounded-xl border border-gray-800 bg-gray-900 hover:border-yellow-500/40 px-3 py-2.5 transition"
+                    className="w-full rounded-[18px] bg-fill px-4 py-3 text-left transition-colors hover:bg-fill-2"
                   >
-                    <div className="flex items-center gap-1.5 mb-1">
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${m.sender === 'user' ? 'bg-gray-700 text-gray-300' : 'bg-blue-900/40 text-blue-300'}`}>
-                        {m.sender === 'user' ? 'You' : 'Eddy'}
-                      </span>
-                      {m.timestamp && <span className="text-[10px] text-gray-600">{relativeTime(m.timestamp)}</span>}
-                    </div>
-                    <p className="text-xs text-gray-300 line-clamp-3 leading-relaxed">{m.text}</p>
+                    <span className="flex justify-between text-xs text-label-2">
+                      <span className="font-medium">{m.sender === 'user' ? 'You' : 'Eddy'}</span>
+                      {m.timestamp && relativeTime(m.timestamp)}
+                    </span>
+                    <span className="mt-1 line-clamp-3 text-sm leading-relaxed">{plainPreview(m.text)}</span>
                   </button>
                 ))
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </section>
+        )}
+
+        {/* ── Composer ── */}
+        <form
+          ref={inputBarRef}
+          onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}
+          className={`pointer-events-none inset-x-0 bottom-0 z-30 px-3 pb-[max(0.875rem,var(--safe-bottom))] transition-[padding] duration-300 sm:px-6 ${
+            useIOSKeyboardFix ? 'fixed' : 'absolute'
+          } ${pinnedPanelOpen ? 'lg:pr-[336px]' : ''}`}
+          style={inputBarPositionStyle}
+        >
+          {errorMessage && (
+            <p role="alert" className="glass glass-thick mx-auto mb-2 w-fit max-w-full px-4 py-2.5 text-sm font-medium text-bad" style={{ '--r': '20px' } as React.CSSProperties}>
+              {errorMessage}
+            </p>
+          )}
+          <LiquidGlass radius={30} className="pointer-events-auto mx-auto w-full max-w-3xl p-2">
+            {imageFile && imagePreview && (
+              <div className="relative mb-2 ml-1 mt-1 w-fit">
+                {/* eslint-disable-next-line @next/next/no-img-element -- local blob preview */}
+                <img src={imagePreview} alt={`Attached: ${imageFile.name}`} className="h-20 max-w-48 rounded-[20px] object-cover" />
+                <button
+                  type="button"
+                  onClick={() => setImageFile(null)}
+                  className="absolute -right-2 -top-2 flex size-7 items-center justify-center rounded-full bg-label text-bg"
+                  aria-label="Remove image"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+            <div className="flex items-end gap-1">
+              <button type="button" onClick={() => fileInputRef.current?.click()} className="icon-btn !size-11" aria-label="Attach image">
+                <Paperclip size={20} />
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => { setImageFile(e.target.files?.[0] ?? null); e.target.value = ''; }}
+              />
+              <textarea
+                ref={textInputRef}
+                rows={1}
+                autoCorrect="on"
+                autoCapitalize="sentences"
+                enterKeyHint="send"
+                aria-label="Message Eddy"
+                className="max-h-[168px] min-h-11 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 outline-none"
+                placeholder="Ask Eddy anything…"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onPaste={(e) => {
+                  const image = Array.from(e.clipboardData.files).find((f) => f.type.startsWith('image/'));
+                  if (image) { e.preventDefault(); setImageFile(image); }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void sendMessage();
+                  }
+                }}
+              />
+              <button type="submit" disabled={!canSend} className="btn btn-primary !size-11 !min-h-0 shrink-0 !p-0" aria-label="Send message">
+                {loading ? <Spinner size={18} /> : <ArrowUp size={21} strokeWidth={2.4} />}
+              </button>
+            </div>
+          </LiquidGlass>
+        </form>
       </div>
 
-      {/* Attachment bar */}
-      {imageFile && (
-        <div id="attachment-bar" className="border-t border-gray-800 bg-gray-900">
-          <div className="w-full max-w-none px-6 md:px-10 lg:px-16 py-2 flex items-center justify-between text-sm">
-            <span className="text-gray-400">Image attached: {imageFile.name}</span>
-            <button onClick={() => setImageFile(null)} className="text-red-500 hover:underline">Remove</button>
-          </div>
+      {isDraggingFile && (
+        <div className="pointer-events-none fixed inset-4 z-[70] flex items-center justify-center rounded-[32px] border-2 border-dashed border-accent-text bg-bg/70">
+          <p className="glass glass-thick px-7 py-5 text-lg font-semibold">Drop image to attach</p>
         </div>
       )}
 
-      {/* Error bar */}
-      {errorMessage && (
-        <div className="border-t border-gray-800 bg-red-900/30">
-          <div className="w-full max-w-none px-6 md:px-10 lg:px-16 py-2 flex items-center justify-center text-sm">
-            <span className="text-red-300">{errorMessage}</span>
-          </div>
-        </div>
-      )}
-
-      {/* Input bar */}
-      <form
-        ref={inputBarRef}
-        onSubmit={(e) => { e.preventDefault(); sendMessage(); }}
-        className={
-          useIOSKeyboardFix
-            ? 'fixed left-0 right-0 bottom-0 z-50 border-t border-gray-800 bg-black/95 backdrop-blur pb-[env(safe-area-inset-bottom)]'
-            : 'sticky bottom-0 z-50 border-t border-gray-800 bg-black/95 backdrop-blur pb-[env(safe-area-inset-bottom)]'
-        }
-        style={inputBarPositionStyle}
-      >
-        <div className="w-full max-w-3xl mx-auto px-6 md:px-10 lg:px-16 py-4">
-          <div className="relative flex items-center">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="absolute left-3 p-2 rounded-full hover:bg-gray-800 z-10"
-              aria-label="Attach file"
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
-              </svg>
-            </button>
-            <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => setImageFile(e.target.files?.[0] ?? null)} />
-            <input
-              ref={textInputRef}
-              type="text"
-              inputMode="text"
-              autoCorrect="on"
-              autoCapitalize="sentences"
-              className="flex-1 pl-14 pr-24 py-3 rounded-full bg-black border border-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 text-white"
-              placeholder="Ask a question, paste a problem, or upload an image…"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void sendMessage();
-                }
-              }}
-              disabled={loading}
-            />
-            <button
-              type="button"
-              onClick={() => void sendMessage()}
-              disabled={loading}
-              className="absolute right-2 px-3 py-2 rounded-full bg-blue-600 text-white hover:opacity-80 disabled:opacity-60"
-              aria-label="Send message"
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="22" y1="2" x2="11" y2="13"></line>
-                <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-              </svg>
-            </button>
-          </div>
-        </div>
-      </form>
-
-      </div>
-
-      <style jsx global>{`
-        html, body, #__next { height: 100%; }
-        body { margin: 0; overscroll-behavior-y: none; -webkit-text-size-adjust: 100%; touch-action: manipulation; }
-        :root { --safe-bottom: env(safe-area-inset-bottom, 0px); }
-        .katex-display { overflow-x: auto; max-width: 100%; margin: 0.75rem 0; }
-        .katex { white-space: normal; max-width: 100%; }
-      `}</style>
+      <ConfirmDialog
+        open={!!sessionToDelete}
+        title="Delete this chat?"
+        message={`“${sessionToDelete?.title ?? ''}” will be removed for good.`}
+        confirmLabel="Delete"
+        onConfirm={() => { if (sessionToDelete) void deleteSession(sessionToDelete.id); }}
+        onClose={() => setSessionToDelete(null)}
+      />
     </div>
   );
 }
@@ -1600,60 +1478,48 @@ function ChatInner() {
 // ─── Exported page wrapper (required for useSearchParams) ────────────────────
 export default function ChatPage() {
   return (
-    <Suspense fallback={
-      <div className="flex min-h-screen items-center justify-center bg-black">
-        <div className="w-6 h-6 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-      </div>
-    }>
+    <Suspense fallback={<PageLoader />}>
       <ChatInner />
     </Suspense>
   );
 }
 
 /* ─── Sub-components ─────────────────────────────────────────────────────── */
-function Header({
+const STARTERS: Record<LevelKey, string[]> = {
+  psle: ['Explain how plants make food', 'Help me with a ratio word problem', 'Why do we have day and night?'],
+  o_level: ['Explain refraction with an example', 'How do I balance chemical equations?', 'Show me how to complete the square'],
+  a_level: ['Walk me through integration by parts', 'Explain Le Chatelier’s principle', 'What happens during DNA replication?'],
+};
+
+function EmptyState({
   selectedLevel,
   setSelectedLevel,
-  pinnedCount,
-  onTogglePinPanel,
+  onPick,
 }: {
   selectedLevel: LevelKey | '';
-  setSelectedLevel: (v: LevelKey | '') => void;
-  pinnedCount: number;
-  onTogglePinPanel: () => void;
+  setSelectedLevel: (v: LevelKey) => void;
+  onPick: (prompt: string) => void;
 }) {
   return (
-    <header className="flex-shrink-0 border-b border-gray-800 bg-black">
-      <div className="w-full max-w-none px-6 md:px-10 lg:px-16 py-4 flex justify-between items-center">
-        <div className="flex items-center gap-2">
-          <div className="group flex items-center gap-3 px-3 py-2 rounded-full h-[48px]">
-            <Image src="/Eddy.png" alt="Eduble" width={36} height={36} className="rounded-full shrink-0" />
-            <div className="relative overflow-hidden">
-              <div className="flex flex-col justify-center">
-                <span className="text-lg font-semibold text-white">Eddy Chat</span>
-                <span className="text-xs text-gray-300">AI-powered study assistant</span>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <LevelSelect selectedLevel={selectedLevel} setSelectedLevel={setSelectedLevel} />
-          <button
-            onClick={onTogglePinPanel}
-            className={`relative flex items-center justify-center w-9 h-9 rounded-xl border transition ${pinnedCount > 0 ? 'border-yellow-500/40 text-yellow-400 hover:border-yellow-500/70 bg-yellow-500/5' : 'border-gray-700 text-gray-500 hover:text-gray-300 hover:border-gray-600'}`}
-            aria-label="Pinned messages"
-            title="Pinned messages"
-          >
-            <Pin size={15} />
-            {pinnedCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-yellow-400 text-black text-[10px] font-bold flex items-center justify-center">
-                {pinnedCount}
-              </span>
-            )}
-          </button>
-        </div>
-      </div>
-    </header>
+    <div className="mx-auto w-full max-w-lg text-center">
+      <Image src="/Eddy.png" alt="" width={104} height={113} priority className="mx-auto" />
+      <h2 className="mt-4 text-3xl font-bold">What are we learning today?</h2>
+      <p className="mt-2 text-label-2">
+        {selectedLevel ? 'Ask a question, or attach a photo of a problem.' : 'Choose your level so Eddy can pitch it right.'}
+      </p>
+      <Segmented className="mt-6" label="Level" options={LEVEL_OPTIONS} value={selectedLevel} onChange={setSelectedLevel} />
+      {selectedLevel && (
+        <ul className="mt-5 space-y-2">
+          {STARTERS[selectedLevel].map((prompt) => (
+            <li key={prompt}>
+              <button type="button" onClick={() => onPick(prompt)} className="card min-h-12 w-full !rounded-[20px] px-5 py-3 text-left text-[0.9375rem] transition-colors hover:bg-fill">
+                {prompt}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -1665,47 +1531,31 @@ function LevelSelect({
   setSelectedLevel: (v: LevelKey | '') => void;
 }) {
   return (
-    <div className="relative w-44">
+    <div className="relative">
       <select
-        className="appearance-none w-full px-4 py-2 pr-10 rounded-xl bg-black border border-gray-700 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all hover:border-blue-500/50 shadow-sm"
+        aria-label="Level"
+        className="h-10 appearance-none rounded-full bg-transparent pl-4 pr-8 text-sm font-medium hover:bg-fill [&>option]:bg-bg"
         value={selectedLevel}
         onChange={(e) => setSelectedLevel(e.target.value as LevelKey)}
       >
-        <option value="" disabled>Select level…</option>
-        <option value="psle">PSLE</option>
-        <option value="o_level">O Level</option>
-        <option value="a_level">A Level</option>
+        <option value="" disabled>Level</option>
+        {LEVEL_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
-      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-gray-400">
-        <svg width="18" height="18" fill="none" viewBox="0 0 24 24"><path stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6"/></svg>
-      </span>
+      <ChevronDown size={15} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-label-2" />
     </div>
   );
 }
 
-function TypingDots() {
+function Thinking() {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const interval = setInterval(() => setSeconds((p) => p + 1), 1000);
     return () => clearInterval(interval);
   }, []);
   return (
-    <div className="flex flex-col items-center justify-center py-2">
-      <div className="flex items-center justify-center mb-2">
-        <span className="inline-block w-7 h-7 border-4 border-black border-t-white rounded-full animate-spin" />
-      </div>
-      <span className="text-xs text-white opacity-80">Generating Response ({seconds}s)</span>
-    </div>
+    <p role="status" className="flex min-h-9 items-center gap-2.5 text-label-2">
+      <Spinner size={16} /> Eddy is thinking…
+      {seconds >= 5 && <span aria-hidden className="tabular-nums text-label-3">{seconds}s</span>}
+    </p>
   );
-}
-
-function renderMath(text: string) {
-  const parts = text.split(/(\$\$[\s\S]*?\$\$|\$[\s\S]*?\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\))/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('$$') && part.endsWith('$$')) return <BlockMath key={idx} math={part.slice(2, -2)} />;
-    if (part.startsWith('$') && part.endsWith('$')) return <InlineMath key={idx} math={part.slice(1, -1)} />;
-    if (part.startsWith('\\[') && part.endsWith('\\]')) return <BlockMath key={idx} math={part.slice(2, -2)} />;
-    if (part.startsWith('\\(') && part.endsWith('\\)')) return <InlineMath key={idx} math={part.slice(2, -2)} />;
-    return <span key={idx}>{part}</span>;
-  });
 }

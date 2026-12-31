@@ -2,189 +2,90 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { useState, useEffect } from "react";
-import { onAuthStateChanged, signOut, type User } from "firebase/auth";
-import { useRouter } from "next/navigation";
-import { getAuthClient } from "./../../firebase/firebaseClient";
-import { Navbar, NavbarBrand, NavbarContent, NavbarItem, Button, Dropdown, DropdownTrigger, DropdownMenu, DropdownItem } from "@heroui/react";
+import { usePathname } from "next/navigation";
+import { motion } from "motion/react";
+import { House, Info, ListChecks, MessageCircle, UserRound } from "lucide-react";
+import { useAuthUser } from "@/hooks/useAuthUser";
+import { LiquidGlass } from "@/components/ui/liquid-glass";
+import UserMenu from "@/components/UserMenu";
 
-const SIGN_IN_PATH = "/signin";
+export default function Navbar() {
+  const pathname = usePathname();
+  const { user, checked } = useAuthUser();
 
-export default function NavbarComponent() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
-  const [mounted, setMounted] = useState(false);
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const router = useRouter();
-
-  useEffect(() => {
-    setMounted(true);
-    const auth = getAuthClient();
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setUser(u);
-      setAuthLoading(false);
-    });
-    return () => unsub();
-  }, []);
-
-  const handleSignOut = async () => {
-    const auth = getAuthClient();
-    await fetch("/api/sessionLogout", { method: "POST" });
-    await signOut(auth);
-    router.push("/");
-  };
-
-  const userLabel =
-    user?.displayName ||
-    user?.email ||
-    (user ? `User ${user.uid.slice(0, 6)}` : "");
-
-  if (!mounted) return null;
-
-  // Auth-conditional nav items
-  const menuItems = user
-    ? [
-        { name: "Dashboard", href: "/dashboard" },
-        { name: "About", href: "/about" },
-      ]
-    : [
-        { name: "Chat", href: "/chat" },
-        { name: "Quiz Mode", href: "/quizmode" },
-        { name: "About", href: "/about" },
-      ];
+  const items = [
+    { name: "Home", href: user ? "/dashboard" : "/", icon: House },
+    { name: "Chat", href: "/chat", icon: MessageCircle },
+    { name: "Quiz", href: "/quizmode", icon: ListChecks },
+    user
+      ? { name: "Profile", href: "/profile", icon: UserRound }
+      : { name: "About", href: "/about", icon: Info },
+  ];
 
   return (
-    <Navbar
-      isBordered
-      maxWidth="full"
-      className="bg-black border-gray-800 py-3 md:py-3"
-      height="60px md:120px"
-      isMenuOpen={isMenuOpen}
-      onMenuOpenChange={setIsMenuOpen}
-    >
-      <NavbarContent>
-        <NavbarBrand>
-          <Link href={user ? "/dashboard" : "/"} className="flex items-center gap-3">
-            <Image src="/Eddy.png" alt="Logo" width={40} height={40} />
-            <span className="font-bold text-xl text-white">Eduble</span>
+    <>
+      {/* Scroll-edge fade: content dissolves under the bar instead of meeting a hard line. */}
+      <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-30 h-24 bg-gradient-to-b from-bg to-transparent" />
+
+      <header className="fixed inset-x-0 top-0 z-40 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5">
+        <LiquidGlass radius={30} className="mx-auto flex h-[60px] max-w-5xl items-center justify-between pl-4 pr-2.5">
+          <Link href={user ? "/dashboard" : "/"} className="flex items-center gap-2 rounded-full pr-2">
+            <Image src="/Eddy.png" alt="" width={33} height={36} priority />
+            <span className="text-[1.0625rem] font-semibold tracking-tight">Eduble</span>
           </Link>
-        </NavbarBrand>
-      </NavbarContent>
 
-      <NavbarContent className="flex sm:hidden" justify="end">
-        <button
-          onClick={() => setIsMenuOpen(!isMenuOpen)}
-          className="text-white p-2"
-          aria-label={isMenuOpen ? "Close menu" : "Open menu"}
-        >
-          <span className="text-2xl">{isMenuOpen ? "✕" : "☰"}</span>
-        </button>
-      </NavbarContent>
+          <nav aria-label="Main" className="hidden md:block">
+            <ul className="flex gap-1">
+              {items.map(({ name, href }) => {
+                const active = pathname === href;
+                return (
+                  <li key={name}>
+                    <Link
+                      href={href}
+                      aria-current={active ? "page" : undefined}
+                      className={`relative isolate flex h-10 items-center rounded-full px-4 text-sm font-medium transition-colors ${active ? "text-label" : "text-label-2 hover:text-label"}`}
+                    >
+                      {active && <motion.span layoutId="nav-active" className="absolute inset-0 -z-10 rounded-full bg-fill-2" />}
+                      {name}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
 
-      <NavbarContent className="hidden sm:flex gap-8" justify="center">
-        {menuItems.map((item) => (
-          <NavbarItem key={item.name}>
-            <Link
-              href={item.href}
-              className="text-white hover:bg-gray-800 hover:text-gray-300 transition font-medium rounded-lg px-3 py-2"
-            >
-              {item.name}
-            </Link>
-          </NavbarItem>
-        ))}
-      </NavbarContent>
-
-      <NavbarContent justify="end" className="hidden sm:flex gap-3 sm:gap-4">
-        {!authLoading && !user && (
-          <NavbarItem>
-            <Button
-              as={Link}
-              href={SIGN_IN_PATH}
-              className="bg-white py-2 text-black hover:opacity-80 rounded-full border border-gray-300"
-            >
-              Sign in
-            </Button>
-          </NavbarItem>
-        )}
-
-        {!authLoading && user && (
-          <Dropdown>
-            <DropdownTrigger>
-              <Button
-                variant="bordered"
-                className="border-white text-white rounded-2xl py-2 border"
-              >
-                {userLabel.split("@")[0]}
-              </Button>
-            </DropdownTrigger>
-            <DropdownMenu aria-label="User menu" className="bg-black border border-gray-800 rounded-lg">
-              <DropdownItem key="profile" isDisabled className="bg-black border border-transparent hover:border-gray-800 rounded-lg px-3 py-2 text-white">
-                <p className="font-semibold text-white">{userLabel}</p>
-              </DropdownItem>
-              <DropdownItem key="about" className="bg-black border border-transparent hover:border-gray-800 rounded-lg px-3 py-2 text-white">
-                <Link href="/about" className="w-full block text-white">About</Link>
-              </DropdownItem>
-              <DropdownItem key="logout" color="danger" className="bg-black border border-transparent hover:border-gray-800 rounded-lg px-3 py-2 text-white">
-                <button onClick={handleSignOut} className="w-full text-center text-red-600">
-                  Sign out
-                </button>
-              </DropdownItem>
-            </DropdownMenu>
-          </Dropdown>
-        )}
-      </NavbarContent>
-
-      {/* Mobile Menu */}
-      {isMenuOpen && (
-        <div className="sm:hidden absolute top-full right-0 mt-2 w-64 bg-black border border-gray-800 rounded-lg shadow-lg z-50">
-          <div className="py-2">
-            {menuItems.map((item, index) => (
-              <Link
-                key={`${item.name}-${index}`}
-                href={item.href}
-                className="block px-4 py-3 text-white hover:bg-gray-800 rounded-lg transition"
-                onClick={() => setIsMenuOpen(false)}
-              >
-                {item.name}
-              </Link>
-            ))}
-
-            {!authLoading && !user && (
-              <div className="px-4 py-2">
-                <Button
-                  as={Link}
-                  href={SIGN_IN_PATH}
-                  className="w-full mt-2 bg-white text-black hover:opacity-80"
-                  onClick={() => setIsMenuOpen(false)}
-                >
-                  Sign in
-                </Button>
-              </div>
-            )}
-
-            {!authLoading && user && (
-              <>
-                <div className="px-4 py-2">
-                  <div className="w-full mt-2 p-3 border border-gray-700 rounded-lg">
-                    <p className="font-semibold text-white text-sm">{userLabel}</p>
-                  </div>
-                </div>
-                <div className="px-4 py-2">
-                  <Button
-                    className="w-full bg-red-600 text-white hover:bg-red-700"
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      handleSignOut();
-                    }}
-                  >
-                    Sign out
-                  </Button>
-                </div>
-              </>
+          <div className="flex min-w-10 items-center justify-end gap-1.5">
+            {checked && <UserMenu user={user} />}
+            {checked && !user && pathname !== "/signin" && (
+              <Link href="/signin" className="btn btn-primary !min-h-10 !px-4">Sign in</Link>
             )}
           </div>
-        </div>
-      )}
-    </Navbar>
+        </LiquidGlass>
+      </header>
+
+      {/* Phone tab bar */}
+      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 px-5 pb-[max(0.875rem,var(--safe-bottom))] md:hidden">
+        <LiquidGlass radius={32} className="mx-auto max-w-sm p-1.5">
+          <ul className="flex">
+            {items.map(({ name, href, icon: Icon }) => {
+              const active = pathname === href;
+              return (
+                <li key={name} className="flex-1">
+                  <Link
+                    href={href}
+                    aria-current={active ? "page" : undefined}
+                    className={`relative isolate flex h-[52px] flex-col items-center justify-center gap-0.5 rounded-full text-[0.6875rem] font-medium transition-colors ${active ? "text-accent-text" : "text-label-2"}`}
+                  >
+                    {active && <motion.span layoutId="tab-active" className="absolute inset-0 -z-10 rounded-full bg-fill-2" />}
+                    <Icon size={21} strokeWidth={active ? 2.3 : 1.9} />
+                    {name}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </LiquidGlass>
+      </nav>
+    </>
   );
 }

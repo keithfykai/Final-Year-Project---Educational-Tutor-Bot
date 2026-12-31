@@ -65,6 +65,21 @@ Unlike generic AI tools, this tutor is **focused on real exam preparation**, rei
 
 ---
 
+## 🚀 Running Locally
+
+```bash
+cd frontend
+cp .env.example .env.local   # then fill in the values
+npm install
+npm run dev                  # http://localhost:3000
+```
+
+If chat or quiz says the tutor service is unavailable, check that `NEXT_PUBLIC_BACKEND_URL`
+points at a running backend and that the backend allows this origin (CORS). On Vercel, set the
+same variables in the project settings and redeploy, because `NEXT_PUBLIC_*` values are fixed at build time.
+
+---
+
 ## 🧠 System Overview
 
 1. Syllabus-specific content is embedded using OpenAI embeddings  

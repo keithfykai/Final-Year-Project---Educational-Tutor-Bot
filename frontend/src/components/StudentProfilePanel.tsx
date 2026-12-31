@@ -1,21 +1,17 @@
 'use client';
 
-import { useState, useRef, KeyboardEvent } from 'react';
+import { useId, useState, useRef, KeyboardEvent } from 'react';
 import Link from 'next/link';
 import { useProfile } from '@/hooks/useProfile';
 import type { StudentProfile } from '@/types/profile';
+import { Check, ChevronRight, Plus, Sparkles, X } from 'lucide-react';
+import { Segmented, Spinner } from '@/components/ui/controls';
+import { LEVEL_OPTIONS, SUBJECTS, isLevel, levelLabel } from '@/lib/education';
 
 type Mode = 'full' | 'compact';
 
 type Props = {
   mode: Mode;
-};
-
-const LEVEL_LABELS: Record<string, string> = {
-  psle: 'PSLE',
-  o_level: 'O Level',
-  a_level: 'A Level',
-
 };
 
 /* ── Tag input ─────────────────────────────────────────────────────────── */
@@ -25,13 +21,18 @@ function TagInput({
   onChange,
   placeholder,
   error,
+  required = false,
+  suggestions = [],
 }: {
   label: string;
   items: string[];
   onChange: (items: string[]) => void;
   placeholder?: string;
   error?: string;
+  required?: boolean;
+  suggestions?: string[];
 }) {
+  const id = useId();
   const [inputVal, setInputVal] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -54,47 +55,60 @@ function TagInput({
 
   const removeItem = (i: number) => onChange(items.filter((_, idx) => idx !== i));
 
+  const unused = suggestions.filter((x) => !items.includes(x));
+
   return (
     <div>
-      {label && <label className="block text-xs font-medium text-gray-400 mb-1.5">{label}</label>}
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium">
+        {label} {required && <span className="font-normal text-label-3">(required)</span>}
+      </label>
       <div
-        className={`min-h-[40px] flex flex-wrap gap-1.5 p-2 rounded-xl bg-black border transition cursor-text ${error ? 'border-red-500/70 focus-within:border-red-500' : 'border-gray-700 focus-within:border-blue-500/50'}`}
+        className="field flex cursor-text flex-wrap items-center gap-1.5 !px-2.5 !py-2"
+        data-invalid={!!error}
         onClick={() => inputRef.current?.focus()}
       >
         {items.map((item, i) => (
-          <span
-            key={i}
-            className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/20"
-          >
+          <span key={item} className="chip chip-accent !py-0.5 !pr-0.5 !text-sm">
             {item}
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); removeItem(i); }}
-              className="hover:text-white transition"
+              className="flex size-6 items-center justify-center rounded-full hover:bg-fill-2"
               aria-label={`Remove ${item}`}
             >
-              ×
+              <X size={13} />
             </button>
           </span>
         ))}
         <input
+          id={id}
           ref={inputRef}
           value={inputVal}
           onChange={(e) => setInputVal(e.target.value)}
           onKeyDown={handleKey}
           onBlur={() => addItem(inputVal)}
-          placeholder={items.length === 0 ? (placeholder ?? 'Type and press Enter…') : ''}
-          className="flex-1 min-w-[100px] bg-transparent text-sm text-white placeholder-gray-600 focus:outline-none"
+          placeholder={items.length === 0 ? (placeholder ?? 'Type and press Enter…') : 'Add another…'}
+          aria-invalid={!!error}
+          className="min-w-[110px] flex-1 bg-transparent px-1.5 text-base outline-none"
         />
       </div>
-      {error && <p className="mt-1 text-xs text-red-400">{error}</p>}
+      {error && <p className="mt-1.5 text-sm text-bad">{error}</p>}
+      {unused.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {unused.map((x) => (
+            <button key={x} type="button" onClick={() => onChange([...items, x])} className="chip min-h-8 transition-colors hover:bg-fill-2 hover:text-label">
+              <Plus size={13} /> {x}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
 /* ── Skeleton loader ───────────────────────────────────────────────────── */
 function Skeleton({ className }: { className?: string }) {
-  return <div className={`animate-pulse rounded-xl bg-gray-800/60 ${className ?? ''}`} />;
+  return <div className={`animate-pulse rounded-2xl bg-fill ${className ?? ''}`} />;
 }
 
 /* ── Full mode ─────────────────────────────────────────────────────────── */
@@ -112,7 +126,7 @@ function FullPanel() {
     if (fieldErrors[key]) setFieldErrors((e) => { const n = { ...e }; delete n[key]; return n; });
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!resolved) return;
     const errs: Record<string, string> = {};
     if (!resolved.name?.trim()) errs.name = 'Name is required';
@@ -146,176 +160,138 @@ function FullPanel() {
       ])),
     } : resolved.source;
 
-    updateProfile({ ...resolved, source: updatedSource });
-    setDraft(null);
+    try {
+      await updateProfile({ ...resolved, source: updatedSource });
+      setDraft(null);
+    } catch {
+      // Keep the draft so nothing typed is lost; useProfile exposes the error.
+    }
   };
 
   if (loading) {
     return (
-      <div className="rounded-2xl border border-gray-800 bg-gradient-to-br from-gray-800 to-black/30 p-6 space-y-4">
+      <div className="card space-y-5 p-6">
         <Skeleton className="h-6 w-40" />
-        <Skeleton className="h-4 w-64" />
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-          {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-16" />)}
-        </div>
+        {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-12" />)}
       </div>
     );
   }
 
+  const level = resolved?.educationalLevel ?? '';
+  const subjectSuggestions = isLevel(level) ? Object.values(SUBJECTS[level]) : [];
+
   return (
-    <div className="rounded-2xl border border-gray-800 bg-gradient-to-br from-gray-800 to-black/30 p-6 space-y-5">
-      {/* Header */}
-      <div>
-        <h2 className="text-lg font-semibold text-white">Your Learning Profile</h2>
-        {resolved?.updatedAt && (
-          <p className="text-xs text-gray-500 mt-0.5">
-            Last updated: {new Date(resolved.updatedAt).toLocaleDateString()}
-          </p>
-        )}
-        {resolved?.source?.lastAiUpdateAt && (
-          <p className="text-xs text-blue-400/80 mt-1">
-            Last AI-reviewed: {new Date(resolved.source.lastAiUpdateAt).toLocaleString()}
-          </p>
-        )}
-      </div>
-
-      {/* Helper text */}
-      <p className="text-xs text-gray-500 border border-gray-800 rounded-xl px-4 py-3 bg-gray-900/40">
-        This profile helps personalise your learning experience. You can review and edit it anytime.
-        High-confidence updates may be applied automatically after meaningful chat sessions, and you can
-        still adjust anything here whenever you want.
-      </p>
-
-      {/* Status feedback */}
-      {saved && (
-        <p className="text-sm text-emerald-400 font-medium">✓ Profile saved</p>
-      )}
-      {error && (
-        <div className="rounded-xl border border-red-800 bg-red-950/30 px-4 py-2 text-sm text-red-300">
-          {error}
-        </div>
-      )}
-
-      {/* AI summary (read-only) */}
+    <div className="space-y-4">
       {resolved?.profileSummary && (
-        <div className="rounded-xl border border-blue-900/40 bg-blue-950/20 px-4 py-3 space-y-1">
-          <p className="text-xs font-medium text-blue-400 uppercase tracking-wide">AI-generated summary</p>
-          <p className="text-sm text-gray-300 leading-relaxed">{resolved.profileSummary}</p>
+        <div className="card p-6">
+          <p className="flex items-center gap-2 text-sm font-medium text-accent-text"><Sparkles size={16} /> Eddy’s summary of you</p>
+          <p className="mt-2 leading-relaxed text-label-2">{resolved.profileSummary}</p>
         </div>
       )}
 
-      {/* Fields grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Name — required */}
+      <section className="card space-y-5 p-6">
+        <h2 className="text-lg font-semibold">The basics</h2>
         <div>
-          <label className="block text-xs font-medium text-gray-400 mb-1.5">
-            Name <span className="text-red-400">*</span>
+          <label htmlFor="profile-name" className="mb-1.5 block text-sm font-medium">
+            Name <span className="font-normal text-label-3">(required)</span>
           </label>
           <input
+            id="profile-name"
             type="text"
             value={resolved?.name ?? ''}
             onChange={(e) => set('name', e.target.value)}
             placeholder="Your name"
-            className={`w-full rounded-xl bg-black border px-3 py-2 text-sm text-white placeholder-gray-600 focus:outline-none transition ${fieldErrors.name ? 'border-red-500/70 focus:border-red-500' : 'border-gray-700 focus:border-blue-500/50'}`}
+            aria-invalid={!!fieldErrors.name}
+            className="field"
           />
-          {fieldErrors.name && <p className="mt-1 text-xs text-red-400">{fieldErrors.name}</p>}
+          {fieldErrors.name && <p className="mt-1.5 text-sm text-bad">{fieldErrors.name}</p>}
         </div>
-
-        {/* Educational Level — required */}
         <div>
-          <label className="block text-xs font-medium text-gray-400 mb-1.5">
-            Educational Level <span className="text-red-400">*</span>
-          </label>
-          <select
-            value={resolved?.educationalLevel ?? ''}
-            onChange={(e) => set('educationalLevel', e.target.value)}
-            className={`w-full rounded-xl bg-black border px-3 py-2 text-sm text-white focus:outline-none transition ${fieldErrors.educationalLevel ? 'border-red-500/70 focus:border-red-500' : 'border-gray-700 focus:border-blue-500/50'}`}
-          >
-            <option value="">Select level…</option>
-            <option value="psle">PSLE</option>
-            <option value="o_level">O Level</option>
-            <option value="a_level">A Level</option>
-          </select>
-          {fieldErrors.educationalLevel && <p className="mt-1 text-xs text-red-400">{fieldErrors.educationalLevel}</p>}
-        </div>
-
-        {/* Subjects Studying — required */}
-        <div>
-          <label className="block text-xs font-medium text-gray-400 mb-1.5">
-            Subjects Studying <span className="text-red-400">*</span>
-          </label>
-          <TagInput
-            label=""
-            items={resolved?.subjectsStudying ?? []}
-            onChange={(v) => set('subjectsStudying', v)}
-            placeholder="e.g. Physics, Maths…"
-            error={fieldErrors.subjectsStudying}
+          <p className="mb-1.5 text-sm font-medium">
+            Educational level <span className="font-normal text-label-3">(required)</span>
+          </p>
+          <Segmented
+            label="Educational level"
+            options={LEVEL_OPTIONS}
+            value={isLevel(level) ? level : ''}
+            onChange={(v) => set('educationalLevel', v)}
           />
+          {fieldErrors.educationalLevel && <p className="mt-1.5 text-sm text-bad">{fieldErrors.educationalLevel}</p>}
         </div>
         <TagInput
-          label="Learning Goals"
+          label="Subjects"
+          required
+          items={resolved?.subjectsStudying ?? []}
+          onChange={(v) => set('subjectsStudying', v)}
+          placeholder="Tap a suggestion or type your own"
+          suggestions={subjectSuggestions}
+          error={fieldErrors.subjectsStudying}
+        />
+      </section>
+
+      <section className="card space-y-5 p-6">
+        <div>
+          <h2 className="text-lg font-semibold">How you learn</h2>
+          <p className="mt-1 text-sm text-label-2">
+            All optional. Eddy may also add to this after a good chat session, and you can change anything here.
+          </p>
+        </div>
+        <TagInput
+          label="Learning goals"
           items={resolved?.learningGoals ?? []}
           onChange={(v) => set('learningGoals', v)}
-          placeholder="e.g. Pass A levels…"
+          placeholder="e.g. Score an A for Physics"
         />
         <TagInput
-          label="Weak Areas"
+          label="Weak areas"
           items={resolved?.weakAreas ?? []}
           onChange={(v) => set('weakAreas', v)}
-          placeholder="e.g. Integration, Organic Chemistry…"
+          placeholder="e.g. Integration"
         />
         <TagInput
           label="Strengths"
           items={resolved?.strengths ?? []}
           onChange={(v) => set('strengths', v)}
-          placeholder="e.g. Algebra, Mechanics…"
+          placeholder="e.g. Algebra"
         />
         <TagInput
-          label="Learning Preferences"
+          label="Learning preferences"
           items={resolved?.learningPreferences ?? []}
           onChange={(v) => set('learningPreferences', v)}
-          placeholder="e.g. Worked examples, Concise answers…"
+          suggestions={['Worked examples', 'Concise answers', 'Step-by-step', 'Real-life analogies']}
+          placeholder="How do you like things explained?"
         />
-
-        {/* Notes (full-width) */}
-        <div className="md:col-span-2">
-          <label className="block text-xs font-medium text-gray-400 mb-1.5">Notes</label>
+        <div>
+          <label htmlFor="profile-notes" className="mb-1.5 block text-sm font-medium">Notes</label>
           <textarea
+            id="profile-notes"
             value={resolved?.notes ?? ''}
             onChange={(e) => set('notes', e.target.value)}
-            placeholder="Any additional context for the AI tutor…"
+            placeholder="Anything else Eddy should know"
             rows={3}
-            className="w-full rounded-xl bg-black border border-gray-700 px-3 py-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500/50 transition resize-none"
+            className="field resize-none"
           />
         </div>
-      </div>
+      </section>
 
-      {/* Footer: source badge + save button */}
-      <div className="flex items-center justify-between gap-4 flex-wrap">
-        <div className="flex gap-2 flex-wrap">
-          {resolved?.source?.manuallyEdited && (
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-gray-800 text-gray-400 border border-gray-700">
-              Manually edited
-            </span>
-          )}
-          {resolved?.source?.aiUpdated && (
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-900/40 text-blue-400 border border-blue-800">
-              AI-reviewed
-            </span>
-          )}
+      {/* Save bar: follows the page while there are unsaved edits */}
+      <div className={draft ? 'sticky bottom-[calc(6.25rem+var(--safe-bottom))] z-20 md:bottom-5' : ''}>
+        <div className={`flex flex-wrap items-center justify-between gap-3 py-2.5 pl-6 pr-2.5 ${draft ? 'glass glass-thick' : ''}`}>
+          <p role="status" className="min-w-0 flex-1 text-sm text-label-2">
+            {error ? (
+              <span className="text-bad">{error}</span>
+            ) : saved ? (
+              <span className="flex items-center gap-1.5 font-medium text-good"><Check size={16} /> Profile saved</span>
+            ) : draft ? (
+              'You have unsaved changes'
+            ) : resolved?.updatedAt ? (
+              `Last updated ${new Date(resolved.updatedAt).toLocaleDateString()}${resolved.source?.lastAiUpdateAt ? `, reviewed by Eddy ${new Date(resolved.source.lastAiUpdateAt).toLocaleDateString()}` : ''}`
+            ) : null}
+          </p>
+          <button type="button" onClick={handleSave} disabled={saving} className="btn btn-primary">
+            {saving ? <><Spinner size={15} /> Saving…</> : 'Save profile'}
+          </button>
         </div>
-        <button
-          onClick={handleSave}
-          disabled={saving}
-          className="ml-auto inline-flex items-center gap-2 rounded-full px-5 py-2 bg-white text-black text-sm font-medium hover:opacity-80 transition disabled:opacity-50"
-        >
-          {saving ? (
-            <>
-              <span className="w-3.5 h-3.5 border-2 border-black/30 border-t-black rounded-full animate-spin" />
-              Saving…
-            </>
-          ) : 'Save'}
-        </button>
       </div>
     </div>
   );
@@ -325,59 +301,22 @@ function FullPanel() {
 function CompactPanel() {
   const { profile, loading } = useProfile();
 
-  if (loading) {
-    return (
-      <div className="rounded-xl bg-slate-800/50 border border-blue-900/30 px-3 py-2.5 space-y-1.5">
-        <Skeleton className="h-3 w-24" />
-        <Skeleton className="h-3 w-16" />
-      </div>
-    );
-  }
+  if (loading) return <Skeleton className="h-[60px]" />;
 
-  const hasProfile = profile && (profile.name || profile.educationalLevel);
+  const subjects = profile?.subjectsStudying ?? [];
+  const summary = [
+    profile?.educationalLevel && levelLabel(profile.educationalLevel),
+    subjects.length > 0 && `${subjects.length} subject${subjects.length === 1 ? '' : 's'}`,
+  ].filter(Boolean).join(' · ');
 
   return (
-    <div className="rounded-xl bg-slate-800/50 border border-blue-900/30 px-3 py-2.5">
-      {hasProfile ? (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-white truncate">{profile.name || 'Student'}</span>
-            <div className="flex items-center gap-1.5">
-              {profile.source?.aiUpdated && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-900/40 text-blue-300 border border-blue-500/20 flex-shrink-0">
-                  AI
-                </span>
-              )}
-              {profile.educationalLevel && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-500/15 text-blue-400 border border-blue-500/20 flex-shrink-0">
-                  {LEVEL_LABELS[profile.educationalLevel] ?? profile.educationalLevel}
-                </span>
-              )}
-            </div>
-          </div>
-          {profile.subjectsStudying.length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              {profile.subjectsStudying.slice(0, 3).map((s) => (
-                <span key={s} className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-800 text-gray-400">
-                  {s}
-                </span>
-              ))}
-              {profile.subjectsStudying.length > 3 && (
-                <span className="text-[10px] text-gray-600">+{profile.subjectsStudying.length - 3}</span>
-              )}
-            </div>
-          )}
-        </div>
-      ) : (
-        <p className="text-[11px] text-gray-500">No profile yet</p>
-      )}
-      <Link
-        href="/profile"
-        className="mt-2 block text-[10px] text-blue-400 hover:text-blue-300 transition"
-      >
-        Review profile →
-      </Link>
-    </div>
+    <Link href="/profile" className="flex min-h-[60px] items-center gap-2 rounded-[20px] bg-fill px-4 py-2.5 transition-colors hover:bg-fill-2">
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">{profile?.name || 'Your learning profile'}</span>
+        <span className="block truncate text-xs text-label-2">{summary || 'Add your level and subjects'}</span>
+      </span>
+      <ChevronRight size={16} className="text-label-3" />
+    </Link>
   );
 }
 
