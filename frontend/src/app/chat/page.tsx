@@ -21,7 +21,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import {
-  ArrowUp, Check, ChevronDown, Copy, House, ListChecks, PanelLeft, Paperclip,
+  ArrowUp, Check, ChevronDown, Copy, Download, House, ListChecks, PanelLeft, Paperclip,
   Pencil, Pin, PinOff, RefreshCw, SquarePen, Trash2, X,
 } from 'lucide-react';
 import RichText from '@/components/RichText';
@@ -44,6 +44,14 @@ const AUTO_PROFILE_REFRESH_MIN_USER_MESSAGES = 2;
 const AUTO_PROFILE_REFRESH_SESSION_COOLDOWN_MS = 15 * 60 * 1000;
 const AUTO_PROFILE_REFRESH_PROFILE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const AUTO_PROFILE_REFRESH_MIN_GROWTH_AFTER_RECENT_PROFILE_UPDATE = 6;
+
+const MAX_SAVED_IMAGE_CHARS = 900_000;
+
+type StreamHandlers = {
+  onDelta: (text: string) => void;
+  onImage: (dataUrl: string) => void;
+  onDrawing: () => void;
+};
 
 type ChatMessage = {
   sender: 'user' | 'bot' | 'system';
@@ -115,6 +123,7 @@ function ChatInner() {
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
+  const [drawing, setDrawing] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [profileRefreshError, setProfileRefreshError] = useState<string | null>(null);
   const [profileRefreshNotice, setProfileRefreshNotice] = useState<string | null>(null);
@@ -481,7 +490,8 @@ function ChatInner() {
         sender: message.sender,
         text: message.text,
         timestamp: Timestamp.fromDate(now),
-        imageUrl: message.imageUrl || null,
+        // Firestore rejects documents over 1 MiB, so an oversized image is left out.
+        imageUrl: message.imageUrl && message.imageUrl.length < MAX_SAVED_IMAGE_CHARS ? message.imageUrl : null,
         pinned: false,
       });
       const currentSession = sessionsRef.current.find((session) => session.id === sessionId);
@@ -820,7 +830,7 @@ function ChatInner() {
   }, [useIOSKeyboardFix]);
 
   // ─── SSE stream helper ─────────────────────────────────────────────────────
-  const streamSSE = async (res: Response, onDelta: (t: string) => void) => {
+  const streamSSE = async (res: Response, { onDelta, onImage, onDrawing }: StreamHandlers) => {
     if (!res.body) throw new Error('No response body.');
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
@@ -836,13 +846,15 @@ function ChatInner() {
           if (!line.startsWith('data: ')) continue;
           const jsonStr = line.slice('data: '.length).trim();
           if (!jsonStr) continue;
-          let evt: { type?: string; delta?: unknown; error?: unknown };
+          let evt: { type?: string; delta?: unknown; image?: unknown; status?: unknown; error?: unknown };
           try {
             evt = JSON.parse(jsonStr);
           } catch {
             continue; // ignore malformed events
           }
           if (evt.type === 'delta' && typeof evt.delta === 'string') onDelta(evt.delta);
+          else if (evt.type === 'image' && typeof evt.image === 'string' && evt.image.startsWith('data:image/')) onImage(evt.image);
+          else if (evt.type === 'status' && evt.status === 'drawing') onDrawing();
           else if (evt.type === 'error') {
             console.error('[chat] backend stream error:', evt.error);
             throw new BackendError('Eddy ran into a problem while answering. Please try again in a moment.');
@@ -929,16 +941,23 @@ function ChatInner() {
       if (!res.ok) throw await backendError(res);
 
       let acc = '';
-      await streamSSE(res, (delta) => {
-        acc += delta;
-        setMessages((prev) => {
-          const next = [...prev];
-          next[next.length - 1] = { sender: 'bot', text: acc };
-          return next.slice(-40);
-        });
+      let imageUrl: string | undefined;
+      const showReply = () => setMessages((prev) => {
+        const next = [...prev];
+        next[next.length - 1] = { sender: 'bot', text: acc, imageUrl };
+        return next.slice(-40);
+      });
+      await streamSSE(res, {
+        onDelta: (delta) => { acc += delta; setDrawing(false); showReply(); },
+        onImage: (dataUrl) => { imageUrl = dataUrl; setDrawing(false); showReply(); },
+        onDrawing: () => setDrawing(true),
       });
 
       clearTimeout(timeoutId);
+      if (!acc && imageUrl) {
+        acc = 'Here’s your image.';
+        showReply();
+      }
       if (!acc) throw new BackendError('Eddy didn’t send a reply. Please try again.');
       setImageFile(null);
       conversationHistory.current.push({ sender: 'bot', text: acc });
@@ -946,7 +965,7 @@ function ChatInner() {
       // Save both messages to Firestore
       if (sessionId) {
         const userDocId = await saveMessageToFirestore({ sender: 'user', text: userText, timestamp: new Date() }, sessionId);
-        const botDocId = await saveMessageToFirestore({ sender: 'bot', text: acc, timestamp: new Date() }, sessionId);
+        const botDocId = await saveMessageToFirestore({ sender: 'bot', text: acc, imageUrl, timestamp: new Date() }, sessionId);
         if (userDocId || botDocId) {
           setMessages((prev) => {
             const next = [...prev];
@@ -983,6 +1002,7 @@ function ChatInner() {
       });
     } finally {
       setLoading(false);
+      setDrawing(false);
       setTimeout(() => textInputRef.current?.focus(), useIOSKeyboardFix ? 80 : 0);
     }
   };
@@ -1319,7 +1339,12 @@ function ChatInner() {
                       <div className="flex w-full gap-3">
                         <Image src="/Eddy.png" alt="Eddy" width={30} height={33} className="mt-0.5 hidden h-fit shrink-0 sm:block" />
                         <div className="min-w-0 flex-1">
-                          {msg.text ? <RichText text={msg.text} /> : isStreaming ? <Thinking /> : null}
+                          {msg.imageUrl && (
+                            // eslint-disable-next-line @next/next/no-img-element -- data URL, nothing for next/image to optimise
+                            <img src={msg.imageUrl} alt="Drawn by Eddy; explained in the message" width={1024} height={1024} className="mb-3 h-auto w-full max-w-md rounded-[20px]" />
+                          )}
+                          {msg.text && <RichText text={msg.text} />}
+                          {isStreaming && (drawing || (!msg.text && !msg.imageUrl)) && <Thinking key={String(drawing)} drawing={drawing} />}
                         </div>
                       </div>
                     )}
@@ -1332,6 +1357,9 @@ function ChatInner() {
                         <button type="button" onClick={() => copyMessage(idx, msg.text)} className="icon-btn !size-9" aria-label={copiedIdx === idx ? 'Copied' : 'Copy message'}>
                           {copiedIdx === idx ? <Check size={15} className="text-good" /> : <Copy size={15} />}
                         </button>
+                        {msg.imageUrl && (
+                          <a href={msg.imageUrl} download="eddy-image.webp" className="icon-btn !size-9" aria-label="Download image"><Download size={15} /></a>
+                        )}
                         {msg.firestoreId && (
                           <button
                             type="button"
@@ -1546,7 +1574,7 @@ function LevelSelect({
   );
 }
 
-function Thinking() {
+function Thinking({ drawing }: { drawing: boolean }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const interval = setInterval(() => setSeconds((p) => p + 1), 1000);
@@ -1554,7 +1582,7 @@ function Thinking() {
   }, []);
   return (
     <p role="status" className="flex min-h-9 items-center gap-2.5 text-label-2">
-      <Spinner size={16} /> Eddy is thinking…
+      <Spinner size={16} /> {drawing ? 'Eddy is drawing…' : 'Eddy is thinking…'}
       {seconds >= 5 && <span aria-hidden className="tabular-nums text-label-3">{seconds}s</span>}
     </p>
   );
