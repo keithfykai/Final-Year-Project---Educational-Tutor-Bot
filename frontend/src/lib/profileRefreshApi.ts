@@ -1,3 +1,4 @@
+import { backendFetch } from '@/lib/backend';
 import type { StudentProfile } from '@/types/profile';
 
 export const PROFILE_REFRESH_FIELDS = [
@@ -137,7 +138,7 @@ export function normalizeProfileRefreshResult(value: unknown): ProfileRefreshRes
 }
 
 export async function refreshProfileFromSession(payload: ProfileRefreshRequest): Promise<ProfileRefreshResult> {
-  const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL?.replace(/\/+$/, '')}/llm/profile/refresh-from-session`, {
+  const response = await backendFetch('/llm/profile/refresh-from-session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

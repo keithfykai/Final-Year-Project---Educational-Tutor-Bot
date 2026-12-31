@@ -100,7 +100,10 @@ export async function POST(request: NextRequest) {
   try {
     const backendResponse = await fetch(`${backendBaseUrl}/llm/profile/refresh-from-session`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: request.headers.get('Authorization') ?? '',
+      },
       body: JSON.stringify({ sessionId, messages, existingProfile }),
       cache: 'no-store',
     });

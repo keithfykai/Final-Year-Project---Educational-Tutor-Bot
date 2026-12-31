@@ -1,9 +1,22 @@
-export function backendBaseUrl() {
+import { getAuthClient } from '../../firebase/firebaseClient';
+
+function backendBaseUrl() {
   // Set NEXT_PUBLIC_BACKEND_URL to the tutor backend. When it is empty, requests
   // go to this origin and next.config.ts proxies /llm to the Docker service.
   const url = process.env.NEXT_PUBLIC_BACKEND_URL?.trim();
   if (!url) return '';
   return url.replace(/\/+$/, '');
+}
+
+/** Calls the tutor backend as the signed-in user. The backend rejects requests without this token. */
+export async function backendFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const auth = getAuthClient();
+  await auth.authStateReady();
+  if (!auth.currentUser) throw new BackendError('Please sign in again to continue.');
+
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${await auth.currentUser.getIdToken()}`);
+  return fetch(`${backendBaseUrl()}${path}`, { ...init, headers });
 }
 
 /** Turns a failed backend call into something a student can act on. */

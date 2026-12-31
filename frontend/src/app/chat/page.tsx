@@ -29,7 +29,7 @@ import UserMenu from '@/components/UserMenu';
 import { ConfirmDialog, PageLoader, Segmented, Spinner } from '@/components/ui/controls';
 import { LiquidGlass } from '@/components/ui/liquid-glass';
 import { useAuthUser } from '@/hooks/useAuthUser';
-import { BackendError, backendBaseUrl, backendError, friendlyBackendError } from '@/lib/backend';
+import { BackendError, backendError, backendFetch, friendlyBackendError } from '@/lib/backend';
 import { LEVEL_OPTIONS, isLevel, levelLabel, type Level as LevelKey } from '@/lib/education';
 import { relativeTime } from '@/lib/utils';
 import StudentProfilePanel from '@/components/StudentProfilePanel';
@@ -716,7 +716,7 @@ function ChatInner() {
 
     // Then try the backend for a better generated title
     try {
-      const res = await fetch(`${backendBaseUrl()}/llm/chat/title`, {
+      const res = await backendFetch('/llm/chat/title', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: firstMessage, reply: botReply, level: selectedLevel || 'general' }),
@@ -906,7 +906,7 @@ function ChatInner() {
     const timeoutId = setTimeout(() => controller.abort(), 120000);
 
     try {
-      const url = `${backendBaseUrl()}/llm/chat/stream`;
+      const path = '/llm/chat/stream';
       let res: Response;
 
       if (imageFile) {
@@ -916,9 +916,9 @@ function ChatInner() {
         formData.append('image', imageFile);
         formData.append('context', JSON.stringify(contextMessages));
         if (userProfile) formData.append('student_profile', JSON.stringify(userProfile));
-        res = await fetch(url, { method: 'POST', body: formData, signal: controller.signal });
+        res = await backendFetch(path, { method: 'POST', body: formData, signal: controller.signal });
       } else {
-        res = await fetch(url, {
+        res = await backendFetch(path, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ level: selectedLevel, prompt: userMessage, context: contextMessages, student_profile: userProfile ?? null }),

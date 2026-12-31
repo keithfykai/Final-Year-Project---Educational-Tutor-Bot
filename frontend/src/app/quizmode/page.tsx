@@ -6,7 +6,7 @@ import RichText from "@/components/RichText";
 import { ConfirmDialog, PageLoader, Segmented, Spinner } from "@/components/ui/controls";
 import { useAuthUser } from "@/hooks/useAuthUser";
 import { useProfile } from "@/hooks/useProfile";
-import { BackendError, backendBaseUrl, backendError, friendlyBackendError } from "@/lib/backend";
+import { BackendError, backendError, backendFetch, friendlyBackendError } from "@/lib/backend";
 import { LEVEL_OPTIONS, SUBJECTS, isLevel, levelLabel, type Level } from "@/lib/education";
 
 const CHOICES = ["A", "B", "C", "D"] as const;
@@ -102,8 +102,7 @@ export default function QuizPage() {
     setQuiz(null);
 
     try {
-      const base = backendBaseUrl();
-      const res = await fetch(`${base}/llm/quiz/start`, {
+      const res = await backendFetch("/llm/quiz/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -144,8 +143,7 @@ export default function QuizPage() {
     setError("");
 
     try {
-      const base = backendBaseUrl();
-      const res = await fetch(`${base}/llm/quiz/pdf`, {
+      const res = await backendFetch("/llm/quiz/pdf", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -209,8 +207,7 @@ export default function QuizPage() {
     setError("");
 
     try {
-      const base = backendBaseUrl();
-      const res = await fetch(`${base}/llm/quiz/summary`, {
+      const res = await backendFetch("/llm/quiz/summary", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
