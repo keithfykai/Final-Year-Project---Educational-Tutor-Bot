@@ -25,6 +25,8 @@ import {
   Pencil, Pin, PinOff, RefreshCw, SquarePen, Trash2, X,
 } from 'lucide-react';
 import RichText from '@/components/RichText';
+import ActivityCard from '@/components/chat/ActivityCard';
+import { describeActivity, introText, receiveActivity, type Activity, type ActivityState } from '@/lib/activities';
 import UserMenu from '@/components/UserMenu';
 import { ConfirmDialog, PageLoader, Segmented, Spinner } from '@/components/ui/controls';
 import { LiquidGlass } from '@/components/ui/liquid-glass';
@@ -50,7 +52,8 @@ const MAX_SAVED_IMAGE_CHARS = 900_000;
 type StreamHandlers = {
   onDelta: (text: string) => void;
   onImage: (dataUrl: string) => void;
-  onDrawing: () => void;
+  onActivity: (activity: Activity) => void;
+  onStatus: (status: string) => void;
 };
 
 type ChatMessage = {
@@ -58,9 +61,23 @@ type ChatMessage = {
   text: string;
   timestamp?: Date;
   imageUrl?: string;
+  activity?: Activity;
   firestoreId?: string;
   pinned?: boolean;
   failed?: boolean;
+};
+
+/** What Eddy sees for a message: its text plus any activity and the student's results. */
+function messageForEddy(message: Pick<ChatMessage, 'text' | 'activity'>): string {
+  return [message.text.trim(), message.activity && describeActivity(message.activity)].filter(Boolean).join('\n');
+}
+
+const WORKING_LABELS: Record<string, string> = {
+  drawing: 'Eddy is drawing…',
+  quiz: 'Eddy is writing your quiz…',
+  flashcards: 'Eddy is making flashcards…',
+  written: 'Eddy is setting a question…',
+  timer: 'Eddy is setting your timer…',
 };
 
 type SessionMeta = {
@@ -123,7 +140,7 @@ function ChatInner() {
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
-  const [drawing, setDrawing] = useState(false);
+  const [working, setWorking] = useState(''); // what Eddy is making, a WORKING_LABELS key
   const [errorMessage, setErrorMessage] = useState('');
   const [profileRefreshError, setProfileRefreshError] = useState<string | null>(null);
   const [profileRefreshNotice, setProfileRefreshNotice] = useState<string | null>(null);
@@ -148,7 +165,7 @@ function ChatInner() {
   const releasedAtRef = useRef(0);
   const prevLevelRef = useRef<LevelKey | ''>('');
   const skipNextSessionLoadRef = useRef<string | null>(null);
-  const conversationHistory = useRef<Array<{ sender: 'user' | 'bot'; text: string }>>([]);
+  const conversationHistory = useRef<Array<{ sender: 'user' | 'bot'; text: string; activityId?: string }>>([]);
 
   const isIOS = useMemo(() => (typeof window === 'undefined' ? false : isIOSDevice()), []);
   const isMobile = useMemo(() => (typeof window === 'undefined' ? false : isMobileDevice()), []);
@@ -161,9 +178,10 @@ function ChatInner() {
   useEffect(() => {
     if (profileLevelApplied.current) return;
     if (!userProfile?.educationalLevel) return;
+    profileLevelApplied.current = true;
+    if (currentSessionIdRef.current) return; // a saved chat keeps its own level
     const level = userProfile.educationalLevel;
     setSelectedLevel(isLevel(level) ? level : 'psle');
-    profileLevelApplied.current = true;
   }, [userProfile]);
 
   useEffect(() => {
@@ -303,15 +321,17 @@ function ChatInner() {
           text: data.text || '',
           timestamp: (data.timestamp as Timestamp)?.toDate(),
           imageUrl: data.imageUrl || undefined,
+          activity: data.activity || undefined,
           firestoreId: d.id,
           pinned: data.pinned ?? false,
         };
       });
+      loaded.forEach(({ activity }) => { if (activity) savedStatesRef.current.set(activity.id, activity.state); });
       setMessages(loaded);
       // Rebuild conversation history from loaded messages (last 10 user/bot)
       conversationHistory.current = loaded
         .filter((m) => m.sender === 'user' || m.sender === 'bot')
-        .map((m) => ({ sender: m.sender as 'user' | 'bot', text: m.text }))
+        .map((m) => ({ sender: m.sender as 'user' | 'bot', text: m.text, activityId: m.activity?.id }))
         .slice(-20);
     } catch (e) {
       console.error('Error loading session messages:', e);
@@ -492,6 +512,7 @@ function ChatInner() {
         timestamp: Timestamp.fromDate(now),
         // Firestore rejects documents over 1 MiB, so an oversized image is left out.
         imageUrl: message.imageUrl && message.imageUrl.length < MAX_SAVED_IMAGE_CHARS ? message.imageUrl : null,
+        activity: message.activity ?? null,
         pinned: false,
       });
       const currentSession = sessionsRef.current.find((session) => session.id === sessionId);
@@ -571,6 +592,7 @@ function ChatInner() {
         text: data.text || '',
         timestamp: (data.timestamp as Timestamp)?.toDate(),
         imageUrl: data.imageUrl || undefined,
+        activity: data.activity || undefined,
         firestoreId: d.id,
         pinned: data.pinned ?? false,
       };
@@ -602,10 +624,10 @@ function ChatInner() {
 
   const buildAnalysisMessages = (chatMessages: ChatMessage[]) =>
     chatMessages
-      .filter((message) => (message.sender === 'user' || message.sender === 'bot') && message.text.trim())
+      .filter((message) => (message.sender === 'user' || message.sender === 'bot') && messageForEddy(message))
       .map((message) => ({
         role: message.sender === 'user' ? 'user' as const : 'assistant' as const,
-        content: message.text.trim(),
+        content: messageForEddy(message),
       }));
 
   const shouldAutoRefreshProfile = (
@@ -742,6 +764,18 @@ function ChatInner() {
     }
   };
 
+  // ─── Reopening a chat brings back its level ───────────────────────────────
+  const levelRestoredFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!currentSessionId || levelRestoredFor.current === currentSessionId) return;
+    const session = sessions.find((s) => s.id === currentSessionId);
+    if (!session) return;
+    levelRestoredFor.current = currentSessionId;
+    if (!session.level || !isLevel(session.level)) return;
+    prevLevelRef.current = session.level; // already this chat's level, so don't announce or save it
+    setSelectedLevel(session.level);
+  }, [currentSessionId, sessions]);
+
   // ─── Level system messages ─────────────────────────────────────────────────
   useEffect(() => {
     if (!selectedLevel) return;
@@ -830,7 +864,7 @@ function ChatInner() {
   }, [useIOSKeyboardFix]);
 
   // ─── SSE stream helper ─────────────────────────────────────────────────────
-  const streamSSE = async (res: Response, { onDelta, onImage, onDrawing }: StreamHandlers) => {
+  const streamSSE = async (res: Response, { onDelta, onImage, onActivity, onStatus }: StreamHandlers) => {
     if (!res.body) throw new Error('No response body.');
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
@@ -846,7 +880,7 @@ function ChatInner() {
           if (!line.startsWith('data: ')) continue;
           const jsonStr = line.slice('data: '.length).trim();
           if (!jsonStr) continue;
-          let evt: { type?: string; delta?: unknown; image?: unknown; status?: unknown; error?: unknown };
+          let evt: { type?: string; delta?: unknown; image?: unknown; activity?: unknown; status?: unknown; error?: unknown };
           try {
             evt = JSON.parse(jsonStr);
           } catch {
@@ -854,7 +888,10 @@ function ChatInner() {
           }
           if (evt.type === 'delta' && typeof evt.delta === 'string') onDelta(evt.delta);
           else if (evt.type === 'image' && typeof evt.image === 'string' && evt.image.startsWith('data:image/')) onImage(evt.image);
-          else if (evt.type === 'status' && evt.status === 'drawing') onDrawing();
+          else if (evt.type === 'activity') {
+            const activity = receiveActivity(evt.activity);
+            if (activity) onActivity(activity);
+          } else if (evt.type === 'status' && typeof evt.status === 'string') onStatus(evt.status);
           else if (evt.type === 'error') {
             console.error('[chat] backend stream error:', evt.error);
             throw new BackendError('Eddy ran into a problem while answering. Please try again in a moment.');
@@ -865,15 +902,18 @@ function ChatInner() {
   };
 
   // ─── Send message ──────────────────────────────────────────────────────────
-  const sendMessage = async () => {
+  /** Sends what's in the composer, or `prompt` when an activity button asks Eddy something. */
+  const sendMessage = async (prompt?: string) => {
     if (loading) return;
+    const userMessage = prompt ?? input;
+    const attachment = prompt ? null : imageFile;
 
     if (!selectedLevel) {
       setErrorMessage('Please choose a level first');
       setTimeout(() => setErrorMessage(''), 3000);
       return;
     }
-    if (!input.trim() && !imageFile) {
+    if (!userMessage.trim() && !attachment) {
       setErrorMessage('Please enter a message or upload an image');
       setTimeout(() => setErrorMessage(''), 3000);
       return;
@@ -901,15 +941,17 @@ function ChatInner() {
     }
 
     setErrorMessage('');
-    const userMessage = input;
-    setInput('');
+    if (!prompt) setInput('');
     setLoading(true);
     stickToBottomRef.current = true;
 
     const isFirstMessage = messages.filter((m) => m.sender === 'user').length === 0;
-    const userText = imageFile ? `${userMessage || ''}\n[Image uploaded]` : userMessage;
+    const userText = attachment ? `${userMessage || ''}\n[Image uploaded]` : userMessage;
     conversationHistory.current.push({ sender: 'user', text: userText });
-    const contextMessages = conversationHistory.current.slice(-20);
+    const contextMessages = conversationHistory.current.slice(-20).map(({ sender, text, activityId }) => ({
+      sender,
+      text: messageForEddy({ text, activity: activityId ? messages.find((m) => m.activity?.id === activityId)?.activity : undefined }),
+    }));
 
     const userMsg: ChatMessage = { sender: 'user', text: userText };
     setMessages((prev) => [...prev, userMsg, { sender: 'bot' as const, text: '' }].slice(-40));
@@ -921,11 +963,11 @@ function ChatInner() {
       const path = '/llm/chat/stream';
       let res: Response;
 
-      if (imageFile) {
+      if (attachment) {
         const formData = new FormData();
         formData.append('level', selectedLevel);
         if (userMessage.trim()) formData.append('prompt', userMessage);
-        formData.append('image', imageFile);
+        formData.append('image', attachment);
         formData.append('context', JSON.stringify(contextMessages));
         if (userProfile) formData.append('student_profile', JSON.stringify(userProfile));
         res = await backendFetch(path, { method: 'POST', body: formData, signal: controller.signal });
@@ -942,15 +984,22 @@ function ChatInner() {
 
       let acc = '';
       let imageUrl: string | undefined;
+      let activity: Activity | undefined;
       const showReply = () => setMessages((prev) => {
         const next = [...prev];
-        next[next.length - 1] = { sender: 'bot', text: acc, imageUrl };
+        next[next.length - 1] = { sender: 'bot', text: acc, imageUrl, activity };
         return next.slice(-40);
       });
       await streamSSE(res, {
-        onDelta: (delta) => { acc += delta; setDrawing(false); showReply(); },
-        onImage: (dataUrl) => { imageUrl = dataUrl; setDrawing(false); showReply(); },
-        onDrawing: () => setDrawing(true),
+        onDelta: (delta) => { acc += delta; setWorking(''); showReply(); },
+        onImage: (dataUrl) => { imageUrl = dataUrl; setWorking(''); showReply(); },
+        onActivity: (received) => {
+          activity = received;
+          acc ||= introText(received);
+          setWorking('');
+          showReply();
+        },
+        onStatus: setWorking,
       });
 
       clearTimeout(timeoutId);
@@ -959,13 +1008,13 @@ function ChatInner() {
         showReply();
       }
       if (!acc) throw new BackendError('Eddy didn’t send a reply. Please try again.');
-      setImageFile(null);
-      conversationHistory.current.push({ sender: 'bot', text: acc });
+      if (attachment) setImageFile(null);
+      conversationHistory.current.push({ sender: 'bot', text: acc, activityId: activity?.id });
 
       // Save both messages to Firestore
       if (sessionId) {
         const userDocId = await saveMessageToFirestore({ sender: 'user', text: userText, timestamp: new Date() }, sessionId);
-        const botDocId = await saveMessageToFirestore({ sender: 'bot', text: acc, imageUrl, timestamp: new Date() }, sessionId);
+        const botDocId = await saveMessageToFirestore({ sender: 'bot', text: acc, imageUrl, activity, timestamp: new Date() }, sessionId);
         if (userDocId || botDocId) {
           setMessages((prev) => {
             const next = [...prev];
@@ -974,7 +1023,7 @@ function ChatInner() {
             return next;
           });
         }
-        await runAutoProfileRefresh(sessionId, [...messages, userMsg, { sender: 'bot', text: acc }]);
+        await runAutoProfileRefresh(sessionId, [...messages, userMsg, { sender: 'bot', text: acc, activity }]);
       }
 
       if (createdSessionId && sessionId) {
@@ -989,7 +1038,7 @@ function ChatInner() {
       clearTimeout(timeoutId);
       console.error('Error sending message:', err);
       // Put the question back so it can be resent without retyping.
-      setInput((current) => current || userMessage);
+      if (!prompt) setInput((current) => current || userMessage);
       if (conversationHistory.current.at(-1)?.sender === 'user') conversationHistory.current.pop();
       setMessages((prev) => {
         const next = [...prev];
@@ -1002,10 +1051,42 @@ function ChatInner() {
       });
     } finally {
       setLoading(false);
-      setDrawing(false);
+      setWorking('');
       setTimeout(() => textInputRef.current?.focus(), useIOSKeyboardFix ? 80 : 0);
     }
   };
+
+  // ─── Activity progress ─────────────────────────────────────────────────────
+  const updateActivity = (id: string, state: ActivityState) => {
+    setMessages((prev) => prev.map((m) => (m.activity?.id === id ? { ...m, activity: { ...m.activity, state } as Activity } : m)));
+    if ('finishedAt' in state && state.finishedAt !== null) {
+      // Results are longer than the last question, so show them from the top.
+      stickToBottomRef.current = false;
+      requestAnimationFrame(() => {
+        // Not scrollIntoView: it would also shift the page's fixed-height layout.
+        const list = chatScrollRef.current;
+        const card = list?.querySelector(`[data-activity="${id}"]`);
+        if (list && card) list.scrollTop += card.getBoundingClientRect().top - list.getBoundingClientRect().top - 88;
+      });
+    }
+  };
+
+  // Saves progress whenever an activity on screen differs from what was last saved,
+  // including changes made before its message had finished saving.
+  const savedStatesRef = useRef(new Map<string, ActivityState | null>());
+  useEffect(() => {
+    if (!authUser || !currentSessionIdRef.current) return;
+    for (const { activity, firestoreId } of messages) {
+      if (!activity || !firestoreId) continue;
+      const saved = savedStatesRef.current;
+      const known = saved.has(activity.id);
+      if (known && saved.get(activity.id) === activity.state) continue;
+      saved.set(activity.id, activity.state);
+      if (!known && activity.state === null) continue;
+      const ref = doc(getFirestoreClient(), 'users', authUser.uid, 'chatSessions', currentSessionIdRef.current, 'messages', firestoreId);
+      updateDoc(ref, { 'activity.state': activity.state }).catch((e) => console.error('Error saving activity progress:', e));
+    }
+  }, [messages, authUser]);
 
   // ─── Auto-scroll: follow new content until the reader scrolls up ───────────
   useEffect(() => {
@@ -1328,7 +1409,7 @@ function ChatInner() {
                 const isUser = msg.sender === 'user';
                 const isStreaming = loading && idx === messages.length - 1;
                 return (
-                  <div key={idx} data-msg-idx={idx} className={`group flex flex-col scroll-mt-24 ${isUser ? 'items-end' : 'items-start'}`}>
+                  <div key={msg.activity?.id ?? idx} data-msg-idx={idx} data-activity={msg.activity?.id} className={`group flex flex-col scroll-mt-24 ${isUser ? 'items-end' : 'items-start'}`}>
                     {isUser ? (
                       <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-[24px] bg-accent px-4 py-2.5 text-base leading-relaxed text-white sm:max-w-[75%]">
                         {msg.text}
@@ -1344,7 +1425,15 @@ function ChatInner() {
                             <img src={msg.imageUrl} alt="Drawn by Eddy; explained in the message" width={1024} height={1024} className="mb-3 h-auto w-full max-w-md rounded-[20px]" />
                           )}
                           {msg.text && <RichText text={msg.text} />}
-                          {isStreaming && (drawing || (!msg.text && !msg.imageUrl)) && <Thinking key={String(drawing)} drawing={drawing} />}
+                          {msg.activity && (
+                            <ActivityCard
+                              activity={msg.activity}
+                              busy={loading}
+                              onChange={(state) => updateActivity(msg.activity!.id, state)}
+                              onAsk={(prompt) => void sendMessage(prompt)}
+                            />
+                          )}
+                          {isStreaming && (working || (!msg.text && !msg.imageUrl)) && <Thinking key={working} label={WORKING_LABELS[working]} />}
                         </div>
                       </div>
                     )}
@@ -1514,9 +1603,9 @@ export default function ChatPage() {
 
 /* ─── Sub-components ─────────────────────────────────────────────────────── */
 const STARTERS: Record<LevelKey, string[]> = {
-  psle: ['Explain how plants make food', 'Help me with a ratio word problem', 'Why do we have day and night?'],
-  o_level: ['Explain refraction with an example', 'How do I balance chemical equations?', 'Show me how to complete the square'],
-  a_level: ['Walk me through integration by parts', 'Explain Le Chatelier’s principle', 'What happens during DNA replication?'],
+  psle: ['Explain how plants make food', 'Help me with a ratio word problem', 'Quiz me on fractions'],
+  o_level: ['Explain refraction with an example', 'How do I balance chemical equations?', 'Give me a 5-minute timed quiz on kinematics'],
+  a_level: ['Walk me through integration by parts', 'Explain Le Chatelier’s principle', 'Set me an exam question on DNA replication'],
 };
 
 function EmptyState({
@@ -1574,7 +1663,7 @@ function LevelSelect({
   );
 }
 
-function Thinking({ drawing }: { drawing: boolean }) {
+function Thinking({ label = 'Eddy is thinking…' }: { label?: string }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const interval = setInterval(() => setSeconds((p) => p + 1), 1000);
@@ -1582,7 +1671,7 @@ function Thinking({ drawing }: { drawing: boolean }) {
   }, []);
   return (
     <p role="status" className="flex min-h-9 items-center gap-2.5 text-label-2">
-      <Spinner size={16} /> {drawing ? 'Eddy is drawing…' : 'Eddy is thinking…'}
+      <Spinner size={16} /> {label}
       {seconds >= 5 && <span aria-hidden className="tabular-nums text-label-3">{seconds}s</span>}
     </p>
   );
