@@ -13,14 +13,18 @@ export default function Navbar() {
   const pathname = usePathname();
   const { user, checked } = useAuthUser();
 
-  const items = [
-    { name: "Home", href: user ? "/dashboard" : "/", icon: House },
-    { name: "Chat", href: "/chat", icon: MessageCircle },
-    { name: "Quiz", href: "/quizmode", icon: ListChecks },
-    user
-      ? { name: "Profile", href: "/profile", icon: UserRound }
-      : { name: "About", href: "/about", icon: Info },
-  ];
+  // Chat and Quiz need an account, so signed-out visitors don't see them.
+  const items = user
+    ? [
+        { name: "Home", href: "/dashboard", icon: House },
+        { name: "Chat", href: "/chat", icon: MessageCircle },
+        { name: "Quiz", href: "/quizmode", icon: ListChecks },
+        { name: "Profile", href: "/profile", icon: UserRound },
+      ]
+    : [
+        { name: "Home", href: "/", icon: House },
+        { name: "About", href: "/about", icon: Info },
+      ];
 
   return (
     <>
